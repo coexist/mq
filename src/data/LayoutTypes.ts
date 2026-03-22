@@ -1,0 +1,28 @@
+import { Vector3 } from "@babylonjs/core";
+
+export interface CityLayoutData {
+    clusterName: string;
+    center: Vector3;
+    districts: DistrictLayoutData[];
+}
+
+export interface DistrictLayoutData {
+    qmName: string;
+    center: Vector3;
+    dimensions: {
+        width: number;
+        depth: number;
+        height: number;
+    };
+    buildings: BuildingLayoutData[];
+}
+
+export interface BuildingLayoutData {
+    queueName: string;
+    position: Vector3;
+    // Data refs for rendering
+    capacity: number;
+    depth: number;
+    age: number;
+    parentQm: string;
+}

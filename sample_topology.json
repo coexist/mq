@@ -1,0 +1,72 @@
+{
+    "timestamp": "2026-03-14T12:00:00Z",
+    "clusters": [
+      {
+        "name": "CLUSTER.A",
+        "queueManagers": [
+          {
+            "name": "QM1",
+            "queues": [
+              {
+                "name": "QUEUE.A",
+                "capacity": 10000,
+                "depth": 3200,
+                "oldestMessageAgeSeconds": 540
+              },
+              {
+                "name": "QUEUE.B",
+                "capacity": 2000,
+                "depth": 1800,
+                "oldestMessageAgeSeconds": 2200
+              }
+            ]
+          },
+          {
+            "name": "QM2",
+            "queues": [
+              {
+                "name": "QUEUE.C",
+                "capacity": 8000,
+                "depth": 500,
+                "oldestMessageAgeSeconds": 60
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "CLUSTER.B",
+        "queueManagers": [
+          {
+            "name": "QM9",
+            "queues": [
+              {
+                "name": "QUEUE.Z",
+                "capacity": 12000,
+                "depth": 6400,
+                "oldestMessageAgeSeconds": 1200
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "channels": [
+      {
+        "fromCluster": "CLUSTER.A",
+        "fromQueueManager": "QM1",
+        "toCluster": "CLUSTER.A",
+        "toQueueManager": "QM2",
+        "status": "RUNNING",
+        "traffic": 0.72
+      },
+      {
+        "fromCluster": "CLUSTER.A",
+        "fromQueueManager": "QM2",
+        "toCluster": "CLUSTER.B",
+        "toQueueManager": "QM9",
+        "status": "WARNING",
+        "traffic": 0.45
+      }
+    ]
+  }
