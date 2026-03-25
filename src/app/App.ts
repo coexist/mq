@@ -1,4 +1,4 @@
-import { Engine, Scene, HemisphericLight, Vector3, Color3 } from "@babylonjs/core";
+import { Engine, Scene, HemisphericLight, Vector3, Color3, ArcRotateCamera, Animation, CubicEase, EasingFunction, PointerEventTypes, HighlightLayer, Mesh } from "@babylonjs/core";
 import { createMainScene } from "../scene/createScene";
 import { TopologyLoader } from "../data/TopologyLoader";
 import { BuildingManager } from "../city/BuildingManager";
@@ -6,7 +6,13 @@ import { HighwayRenderer } from "../network/HighwayRenderer";
 import { layoutWorld } from "../world/WorldLayout";
 import { mapChannelsToHighways } from "../network/ChannelMapper";
 import { Overlay } from "../ui/Overlay";
-import { LabelManager } from "../ui/LabelManager"; // <--- Add import
+import { LabelManager } from "../ui/LabelManager";
+import { generateTerrain } from "../terrain/TerrainGenerator";
+import { LodManager } from "../city/LodManager";
+import { ThemeManager } from "../ui/ThemeManager";
+import { SearchCli, SearchEntity } from "../ui/SearchCli";
+import { TrafficManager } from "../city/TrafficManager";
+import { VegetationManager } from "../terrain/VegetationManager";
 
 export class App {
     private engine: Engine;
@@ -14,7 +20,14 @@ export class App {
     private loader: TopologyLoader;
     private buildingManager: BuildingManager;
     private highwayRenderer: HighwayRenderer;
-    private labelManager: LabelManager; // <--- Add field
+    private labelManager: LabelManager;
+    private lodManager: LodManager;
+    private themeManager: ThemeManager;
+    private searchCli: SearchCli;
+    private trafficManager: TrafficManager;
+    private vegetationManager: VegetationManager;
+    private highlightLayer: HighlightLayer;
+    private selectedMesh: Mesh | null = null;
 
     constructor(private canvas: HTMLCanvasElement) {
         this.engine = new Engine(canvas, true);
@@ -27,9 +40,36 @@ export class App {
         this.loader = new TopologyLoader();
         this.buildingManager = new BuildingManager(this.scene);
         this.highwayRenderer = new HighwayRenderer(this.scene);
-        this.labelManager = new LabelManager(this.scene); // <--- Setup manager
+        this.labelManager = new LabelManager(this.scene);
+        this.lodManager = new LodManager(this.scene);
+        this.themeManager = new ThemeManager(this.scene);
+        this.trafficManager = new TrafficManager(this.scene);
+        this.vegetationManager = new VegetationManager(this.scene);
+        this.highlightLayer = new HighlightLayer("selectionHighlight", this.scene);
+        this.highlightLayer.innerGlow = true;
+        this.highlightLayer.outerGlow = false;
+
         const overlay = new Overlay();
-        
+
+        // Apply initial theme and keep Overlay in sync
+        this.themeManager.apply("night");
+        overlay.applyTheme(this.themeManager.getTheme());
+        this.themeManager.onChange(theme => overlay.applyTheme(theme));
+
+        // Wire the theme button to cycle through themes
+        overlay.setThemeToggleCallback(() => this.themeManager.cycle());
+
+        // Wire navigation buttons
+        overlay.setNavCallbacks(
+            () => this.zoomToNearest("district"),
+            () => this.zoomToNearest("city"),
+            () => this.zoomToNearest("world")
+        );
+
+        // Search CLI
+        this.searchCli = new SearchCli("ui-layer");
+        this.searchCli.onSelect = (entity) => this.zoomToEntity(entity);
+
         this.engine.resize();
 
         window.addEventListener("resize", () => {
@@ -75,6 +115,23 @@ export class App {
             }
         };
 
+        this.scene.onPointerObservable.add((pointerInfo) => {
+            if (pointerInfo.type === PointerEventTypes.POINTERDOUBLETAP) {
+                const hit = pointerInfo.pickInfo;
+                if (hit && hit.pickedMesh && hit.pickedMesh.metadata) {
+                    const meta = hit.pickedMesh.metadata;
+                    if (meta.type === "queue") {
+                        this.highlightMesh(hit.pickedMesh as Mesh);
+                        this.animateQueueFlyover(hit.pickedMesh.position.clone(), 100);
+                    } else if (meta.type === "district") {
+                        this.animateCamera(hit.pickedMesh.position.clone(), 180);
+                    } else if (meta.type === "cluster") {
+                        this.animateCamera(hit.pickedMesh.position.clone(), 400);
+                    }
+                }
+            }
+        });
+
         // Trigger updates
         this.startDataLoop(overlay);
     }
@@ -96,18 +153,225 @@ export class App {
         overlay.updateTimestamp(data.timestamp);
 
         // 1. Calculate Layout
-        const cityLayouts = layoutWorld(data.clusters);
+        const layoutResult = layoutWorld(data.clusters);
+        const cityLayouts = layoutResult.cities;
         const highwayLayouts = mapChannelsToHighways(data.channels, cityLayouts);
 
+        // First time initialization for dynamic terrain
+        let terrain = this.scene.getMeshByName("terrain");
+        if (!terrain) {
+            console.log(`Generating Dynamic Terrain with Size: ${layoutResult.recommendedWorldSize}`);
+            generateTerrain(this.scene, layoutResult.recommendedWorldSize, cityLayouts);
+            this.vegetationManager.populate(layoutResult.recommendedWorldSize, cityLayouts);
+
+            // Expand camera zoom limit to fit the new world size
+            const cam = this.scene.activeCamera as import("@babylonjs/core").ArcRotateCamera;
+            if (cam) {
+                cam.upperRadiusLimit = layoutResult.recommendedWorldSize * 1.5;
+                // Start securely at the outer orbit matching the "Orbit All" button
+                cam.radius = cam.upperRadiusLimit * 0.8;
+                cam.target = Vector3.Zero();
+            }
+        }
+
         // 2. Render UI/3D
-        this.buildingManager.updateFromLayout(cityLayouts);
+        // In FAR LOD tier buildings show simple coloured blocks, so skip the
+        // expensive per-building PBR data update — they'll catch up on zoom-in.
+        // expensive per-building PBR data update -- they'll catch up on zoom-in.
+        const skipBuildingDetails = this.lodManager.currentTier === "FAR";
+        this.buildingManager.updateFromLayout(cityLayouts, skipBuildingDetails, this.lodManager.visibleCityCenters);
         this.highwayRenderer.updateHighways(highwayLayouts);
-        this.labelManager.updateLabels(cityLayouts); // <--- Update labels
+        this.labelManager.updateLabels(cityLayouts);
+        // Cache layout for render loop animation hooks where needed
+        (this as any).latestCityLayouts = cityLayouts;
+        (this as any).latestHighwayLayouts = highwayLayouts;
+        this.trafficManager.syncPool(this.buildingManager.districts, this.lodManager.currentTier, cityLayouts, highwayLayouts);
+
+        // 3. Update search index
+        this.updateSearchIndex(highwayLayouts);
+    }
+
+    private updateSearchIndex(highwayLayouts: ReturnType<typeof mapChannelsToHighways>): void {
+        const entities: SearchEntity[] = [];
+
+        // Add queues from building map
+        for (const [name, entry] of this.buildingManager.buildings.entries()) {
+            entities.push({
+                name,
+                type: "queue",
+                position: entry.mesh.position.clone(),
+                meta: entry.mesh.metadata?.parentQm
+            });
+        }
+
+        // Add channels from highway layout midpoints
+        for (const hw of highwayLayouts) {
+            const mid = Vector3.Center(hw.fromPos, hw.toPos);
+            mid.y += 5; // hover above ground
+            entities.push({
+                name: hw.name,
+                type: "channel",
+                position: mid
+            });
+        }
+
+        this.searchCli.updateIndex(entities);
+    }
+
+    private animateCamera(targetPos: Vector3, targetRadius: number): void {
+        const cam = this.scene.activeCamera as ArcRotateCamera;
+        if (!cam) return;
+        const frameRate = 60;
+        const totalFrames = 80;
+
+        const targetAnim = new Animation(
+            "camTargetAnim", "target", frameRate,
+            Animation.ANIMATIONTYPE_VECTOR3,
+            Animation.ANIMATIONLOOPMODE_CONSTANT
+        );
+        targetAnim.setKeys([
+            { frame: 0, value: cam.target.clone() },
+            { frame: totalFrames, value: targetPos.clone() }
+        ]);
+        const ease1 = new CubicEase();
+        ease1.setEasingMode(EasingFunction.EASINGMODE_EASEOUT);
+        targetAnim.setEasingFunction(ease1);
+
+        const radiusAnim = new Animation(
+            "camRadiusAnim", "radius", frameRate,
+            Animation.ANIMATIONTYPE_FLOAT,
+            Animation.ANIMATIONLOOPMODE_CONSTANT
+        );
+        radiusAnim.setKeys([
+            { frame: 0, value: cam.radius },
+            { frame: totalFrames, value: targetRadius }
+        ]);
+        const ease2 = new CubicEase();
+        ease2.setEasingMode(EasingFunction.EASINGMODE_EASEOUT);
+        radiusAnim.setEasingFunction(ease2);
+
+        cam.animations = [targetAnim, radiusAnim];
+        this.scene.beginAnimation(cam, 0, totalFrames, false);
+    }
+
+    private animateQueueFlyover(targetPos: Vector3, finalRadius: number): void {
+        const cam = this.scene.activeCamera as ArcRotateCamera;
+        if (!cam) return;
+        
+        const distance = Vector3.Distance(cam.target, targetPos);
+        if (distance < 400) {
+            this.animateCamera(targetPos, finalRadius);
+            return;
+        }
+
+        const frameRate = 60;
+        const totalFrames = 150;
+        const flyRadius = Math.max(400, cam.radius); 
+
+        const targetAnim = new Animation(
+            "camTargetAnim", "target", frameRate,
+            Animation.ANIMATIONTYPE_VECTOR3,
+            Animation.ANIMATIONLOOPMODE_CONSTANT
+        );
+        targetAnim.setKeys([
+            { frame: 0, value: cam.target.clone() },
+            { frame: totalFrames, value: targetPos.clone() }
+        ]);
+        const ease3 = new CubicEase();
+        ease3.setEasingMode(EasingFunction.EASINGMODE_EASEINOUT);
+        targetAnim.setEasingFunction(ease3);
+
+        const radiusAnim = new Animation(
+            "camRadiusAnim", "radius", frameRate,
+            Animation.ANIMATIONTYPE_FLOAT,
+            Animation.ANIMATIONLOOPMODE_CONSTANT
+        );
+        radiusAnim.setKeys([
+            { frame: 0, value: cam.radius },
+            { frame: totalFrames / 2, value: flyRadius }, // Apex altitude mid-transit
+            { frame: totalFrames, value: finalRadius } 
+        ]);
+        const ease4 = new CubicEase();
+        ease4.setEasingMode(EasingFunction.EASINGMODE_EASEINOUT);
+        radiusAnim.setEasingFunction(ease4);
+
+        cam.animations = [targetAnim, radiusAnim];
+        this.scene.beginAnimation(cam, 0, totalFrames, false);
+    }
+
+    private zoomToEntity(entity: SearchEntity): void {
+        const mesh = Array.from(this.buildingManager.buildings.values())
+            .find(b => b.mesh.name === entity.name)?.mesh;
+        
+        if (entity.type === "queue") {
+            if (mesh) this.highlightMesh(mesh);
+            this.animateQueueFlyover(entity.position, 100);
+        } else {
+            this.animateCamera(entity.position, 200);
+        }
+    }
+
+    private highlightMesh(mesh: Mesh): void {
+        if (this.selectedMesh) {
+            this.highlightLayer.removeMesh(this.selectedMesh);
+        }
+        this.selectedMesh = mesh;
+        this.highlightLayer.addMesh(mesh, new Color3(1, 1, 0)); // Bright yellow highlight
+    }
+
+    private zoomToNearest(type: "district" | "city" | "world"): void {
+        const cam = this.scene.activeCamera as ArcRotateCamera;
+        if (!cam) return;
+        
+        let targetPos = cam.target.clone();
+        let targetRadius = 120;
+        let nearestDist = Infinity;
+
+        if (type === "world") {
+            targetPos = Vector3.Zero();
+            targetRadius = (cam.upperRadiusLimit ?? 800) * 0.8; 
+            nearestDist = 0;
+        } else if (type === "district") {
+            for (const d of this.buildingManager.districts.values()) {
+                const dist = Vector3.Distance(cam.globalPosition, d.mesh.position);
+                if (dist < nearestDist) {
+                    nearestDist = dist;
+                    targetPos = d.mesh.position.clone();
+                }
+            }
+            targetRadius = 180;
+        } else if (type === "city") {
+            for (const d of this.buildingManager.districts.values()) {
+                const dist = Vector3.Distance(cam.globalPosition, d.cityCenter);
+                if (dist < nearestDist) {
+                    nearestDist = dist;
+                    targetPos = d.cityCenter.clone();
+                }
+            }
+            targetRadius = 400;
+        }
+
+        if (nearestDist === Infinity) return;
+        this.animateCamera(targetPos, targetRadius);
     }
 
     public start(): void {
         let frameCount = 0;
         this.engine.runRenderLoop(() => {
+            // Per-frame LOD -- cheaply toggle visibility based on zoom level
+            this.lodManager.update(this.buildingManager.buildings, this.buildingManager.districts);
+
+            // Animate traffic smoothly synchronized cleanly to the renderer delta loop
+            const latestLayouts = (this as any).latestCityLayouts;
+            if (this.trafficManager && latestLayouts) {
+                // Ensure the active pool is culled seamlessly if LOD completely changed locally outside of 2sec telemetry loop
+                const latestHighways = (this as any).latestHighwayLayouts;
+                if (latestHighways) {
+                    this.trafficManager.syncPool(this.buildingManager.districts, this.lodManager.currentTier, latestLayouts, latestHighways);
+                }
+                this.trafficManager.tick(this.engine.getDeltaTime());
+            }
+
             this.scene.render();
             
             frameCount++;
