@@ -1,11 +1,21 @@
-import { Scene, Mesh, MeshBuilder, PBRMaterial, Color3, Vector3, DynamicTexture } from "@babylonjs/core";
+import { Scene, Mesh, MeshBuilder, PBRMaterial, Color3, Vector3, DynamicTexture, StandardMaterial, PointLight } from "@babylonjs/core";
 import { BuildingLayoutData } from "../data/LayoutTypes";
 
 export class BuildingFactory {
     // Shared PBR material configuration cache
     private materials = new Map<string, PBRMaterial>();
+    private trackedBuildings = new Set<Mesh>();
+    private fireMaterial: StandardMaterial | null = null;
+    private fireCoreMaterial: StandardMaterial | null = null;
+    private fireGlowMaterial: StandardMaterial | null = null;
+    private smokeMaterial: StandardMaterial | null = null;
+    private activeFireTarget: Mesh | null = null;
+    private activeFireLight: PointLight | null = null;
+    private readonly experimentalFireQueueName = "CLUSTER.QA.QM10.Q17";
 
-    constructor(private scene: Scene) {}
+    constructor(private scene: Scene) {
+        this.scene.onBeforeRenderObservable.add(() => this.tickExperimentalFire());
+    }
 
     public createBuilding(data: BuildingLayoutData): Mesh {
         // Size mapping
@@ -17,9 +27,11 @@ export class BuildingFactory {
         const height = Math.max(minHeight, Math.min(maxHeight, calcHeight));
         
         // Footprint variation based on hash of name
+        // Mathematically restricted to a maximum 3x3 boundary so it guarantees massive daylight
+        // margins away from the surrounding 6x6 painted street lanes
         const hash = data.queueName.split('').reduce((a, b) => { a = ((a << 5) - a) + b.charCodeAt(0); return a & a }, 0);
-        const width = 2 + (Math.abs(hash) % 3);
-        const depthParam = 2 + ((Math.abs(hash) >> 1) % 3);
+        const width = 2 + (Math.abs(hash) % 2);
+        const depthParam = 2 + ((Math.abs(hash) >> 1) % 2);
 
         const building = MeshBuilder.CreateBox(data.queueName, {
             width: width,
@@ -40,6 +52,8 @@ export class BuildingFactory {
         };
 
         this.applyDataVisuals(building, data);
+        this.trackedBuildings.add(building);
+        this.syncExperimentalWarningFire(this.getTrackedBuildings());
 
         return building;
     }
@@ -54,6 +68,43 @@ export class BuildingFactory {
             parentQm: data.parentQm
         };
         this.applyDataVisuals(mesh, data);
+        this.trackedBuildings.add(mesh);
+        this.syncExperimentalWarningFire(this.getTrackedBuildings());
+    }
+
+    public syncExperimentalWarningFire(buildings: Iterable<Mesh>): void {
+        let preferredTarget: Mesh | null = null;
+        let fallbackTarget: Mesh | null = null;
+
+        for (const mesh of buildings) {
+            const age = mesh.metadata?.age ?? 0;
+            const isWarning = age > 300 && age <= 1800;
+            if (!isWarning) continue;
+
+            if (!fallbackTarget) fallbackTarget = mesh;
+            if (mesh.name === this.experimentalFireQueueName) {
+                preferredTarget = mesh;
+                break;
+            }
+        }
+
+        const nextTarget = preferredTarget ?? fallbackTarget;
+        if (nextTarget === this.activeFireTarget) return;
+
+        this.clearExperimentalFire();
+        if (nextTarget) {
+            this.attachExperimentalFire(nextTarget);
+        }
+    }
+
+    private getTrackedBuildings(): Mesh[] {
+        const activeMeshes: Mesh[] = [];
+        for (const mesh of this.trackedBuildings) {
+            if (!mesh.isDisposed()) {
+                activeMeshes.push(mesh);
+            }
+        }
+        return activeMeshes;
     }
 
     private applyDataVisuals(mesh: Mesh, data: BuildingLayoutData): void {
@@ -144,6 +195,294 @@ export class BuildingFactory {
         }
 
         mesh.material = material;
+    }
+
+    private attachExperimentalFire(mesh: Mesh): void {
+        const height = mesh.getBoundingInfo().boundingBox.extendSize.y * 2;
+        const fireRoot = MeshBuilder.CreateBox(`${mesh.name}_fire_root`, { size: 0.1 }, this.scene);
+        fireRoot.parent = mesh;
+        fireRoot.isVisible = false;
+        fireRoot.isPickable = false;
+        fireRoot.position = new Vector3(0, (height * 0.5) + 0.75, 0);
+        fireRoot.metadata = {
+            type: "warningFire"
+        };
+
+        const flameMaterial = this.getFireMaterial();
+        const fireCoreMaterial = this.getFireCoreMaterial();
+        const fireGlowMaterial = this.getFireGlowMaterial();
+        const smokeMaterial = this.getSmokeMaterial();
+        const flameHeight = Math.max(4.8, height * 0.16);
+        const flameWidth = Math.max(1.8, flameHeight * 0.42);
+        const flameOffsets = [
+            new Vector3(0, flameHeight * 0.16, 0),
+            new Vector3(0.7, flameHeight * 0.18, 0.3),
+            new Vector3(-0.75, flameHeight * 0.13, -0.25),
+            new Vector3(0.3, flameHeight * 0.11, -0.8),
+            new Vector3(-0.25, flameHeight * 0.14, 0.72)
+        ];
+
+        flameOffsets.forEach((offset, index) => {
+            const rotation = (index % 3) * (Math.PI / 3);
+            const outerPlane = MeshBuilder.CreatePlane(`${mesh.name}_fire_flame_${index}`, {
+                width: flameWidth * (index === 0 ? 1.1 : 0.92),
+                height: flameHeight * (index === 0 ? 1.15 : 0.9)
+            }, this.scene);
+            outerPlane.parent = fireRoot;
+            outerPlane.rotation.y = rotation;
+            outerPlane.position.copyFrom(offset);
+            outerPlane.material = flameMaterial;
+            outerPlane.billboardMode = Mesh.BILLBOARDMODE_NONE;
+            outerPlane.isPickable = false;
+            outerPlane.metadata = {
+                type: "firePlane",
+                baseHeight: outerPlane.position.y,
+                baseScaleX: outerPlane.scaling.x,
+                baseScaleY: outerPlane.scaling.y,
+                phase: index * 0.8,
+                wobble: 0.08 + (index * 0.025)
+            };
+
+            const innerPlane = MeshBuilder.CreatePlane(`${mesh.name}_fire_core_${index}`, {
+                width: flameWidth * 0.48,
+                height: flameHeight * (index === 0 ? 0.72 : 0.56)
+            }, this.scene);
+            innerPlane.parent = outerPlane;
+            innerPlane.position.z = -0.02;
+            innerPlane.position.y = flameHeight * 0.03;
+            innerPlane.material = fireCoreMaterial;
+            innerPlane.billboardMode = Mesh.BILLBOARDMODE_NONE;
+            innerPlane.isPickable = false;
+            innerPlane.metadata = {
+                type: "fireCore",
+                phase: (index * 0.8) + 0.35
+            };
+        });
+
+        const glow = MeshBuilder.CreatePlane(`${mesh.name}_fire_glow`, {
+            width: flameWidth * 2.8,
+            height: flameWidth * 2.8
+        }, this.scene);
+        glow.parent = fireRoot;
+        glow.rotation.x = Math.PI / 2;
+        glow.position.y = 0.04;
+        glow.material = fireGlowMaterial;
+        glow.isPickable = false;
+        glow.metadata = {
+            type: "fireGlow"
+        };
+
+        [0, 1, 2].forEach((index) => {
+            const smoke = MeshBuilder.CreatePlane(`${mesh.name}_fire_smoke_${index}`, {
+                width: flameWidth * (1.45 + (index * 0.18)),
+                height: flameHeight * (0.95 + (index * 0.14))
+            }, this.scene);
+            smoke.parent = fireRoot;
+            smoke.position.y = flameHeight * (0.85 + (index * 0.32));
+            smoke.rotation.y = index * (Math.PI / 2);
+            smoke.material = smokeMaterial;
+            smoke.isPickable = false;
+            smoke.metadata = {
+                type: "smokePlane",
+                baseY: smoke.position.y,
+                phase: index * 1.2,
+                driftX: (index - 1) * 0.18
+            };
+        });
+
+        const light = new PointLight(`${mesh.name}_fire_light`, new Vector3(0, flameHeight * 0.45, 0), this.scene);
+        light.parent = fireRoot;
+        light.diffuse = new Color3(1.0, 0.45, 0.08);
+        light.specular = new Color3(1.0, 0.3, 0.05);
+        light.intensity = 4.2;
+        light.range = 22;
+
+        this.activeFireTarget = mesh;
+        this.activeFireLight = light;
+    }
+
+    private tickExperimentalFire(): void {
+        if (!this.activeFireTarget) return;
+
+        const fireRoot = this.activeFireTarget.getChildren(undefined, false)
+            .find((child) => child.name.endsWith("_fire_root"));
+        if (!fireRoot) return;
+
+        const time = performance.now() * 0.004;
+        const rootMesh = fireRoot as Mesh;
+        rootMesh.position.x = Math.sin(time * 0.9) * 0.12;
+        rootMesh.position.z = Math.cos(time * 0.7) * 0.12;
+
+        for (const childNode of rootMesh.getChildren(undefined, false)) {
+            const child = childNode as Mesh;
+            if (child.metadata?.type === "firePlane") {
+                const phase = child.metadata.phase ?? 0;
+                const wobble = child.metadata.wobble ?? 0.16;
+                const lift = 1 + (Math.sin(time * 2.7 + phase) * 0.12);
+                child.scaling.y = (child.metadata.baseScaleY ?? 1) * (0.86 + (lift * 0.22));
+                child.scaling.x = (child.metadata.baseScaleX ?? 1) * (0.94 + (Math.cos(time * 3.5 + phase) * wobble));
+                child.position.y = (child.metadata.baseHeight ?? 0) + (Math.sin(time * 3.2 + phase) * 0.16);
+            } else if (child.metadata?.type === "fireCore") {
+                const phase = child.metadata.phase ?? 0;
+                child.scaling.y = 0.88 + (Math.sin(time * 4.4 + phase) * 0.12);
+                child.scaling.x = 0.9 + (Math.cos(time * 5.0 + phase) * 0.08);
+            } else if (child.metadata?.type === "fireGlow") {
+                const pulse = 0.92 + (Math.sin(time * 4.1) * 0.06);
+                child.scaling.x = pulse;
+                child.scaling.y = pulse;
+            } else if (child.metadata?.type === "smokePlane") {
+                const phase = child.metadata.phase ?? 0;
+                child.scaling.setAll(0.96 + (Math.sin(time * 0.6 + phase) * 0.08));
+                child.position.y = child.metadata.baseY + (Math.sin(time * 0.8 + phase) * 0.28);
+                child.position.x = (child.metadata.driftX ?? 0) + (Math.sin(time * 0.55 + phase) * 0.16);
+                child.rotation.y += 0.0018;
+            }
+        }
+
+        if (this.activeFireLight) {
+            this.activeFireLight.intensity = 4.1 + (Math.sin(time * 5.2) * 0.75) + (Math.sin(time * 9.1) * 0.35);
+        }
+    }
+
+    private clearExperimentalFire(): void {
+        if (this.activeFireLight) {
+            this.activeFireLight.dispose();
+            this.activeFireLight = null;
+        }
+
+        if (this.activeFireTarget) {
+            for (const child of this.activeFireTarget.getChildren(undefined, false)) {
+                if (child.name.includes("_fire_")) {
+                    child.dispose();
+                }
+            }
+            this.activeFireTarget = null;
+        }
+    }
+
+    private getFireMaterial(): StandardMaterial {
+        if (this.fireMaterial) return this.fireMaterial;
+
+        const tex = new DynamicTexture("warningFireTexture", { width: 256, height: 512 }, this.scene, true);
+        const ctx = tex.getContext();
+        const grad = ctx.createLinearGradient(128, 512, 128, 0);
+        grad.addColorStop(0.0, "rgba(255,40,0,0)");
+        grad.addColorStop(0.12, "rgba(255,120,0,0.75)");
+        grad.addColorStop(0.45, "rgba(255,180,30,0.95)");
+        grad.addColorStop(0.78, "rgba(255,245,180,0.72)");
+        grad.addColorStop(1.0, "rgba(255,255,255,0)");
+
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(128, 8);
+        ctx.lineTo(192, 88);
+        ctx.lineTo(216, 188);
+        ctx.lineTo(198, 304);
+        ctx.lineTo(160, 430);
+        ctx.lineTo(128, 500);
+        ctx.lineTo(94, 430);
+        ctx.lineTo(58, 304);
+        ctx.lineTo(42, 188);
+        ctx.lineTo(66, 88);
+        ctx.fill();
+
+        tex.update();
+
+        this.fireMaterial = new StandardMaterial("warningFireMat", this.scene);
+        this.fireMaterial.diffuseTexture = tex;
+        this.fireMaterial.opacityTexture = tex;
+        this.fireMaterial.useAlphaFromDiffuseTexture = true;
+        this.fireMaterial.disableLighting = true;
+        this.fireMaterial.backFaceCulling = false;
+        this.fireMaterial.diffuseColor = new Color3(1, 0.8, 0.3);
+        this.fireMaterial.emissiveColor = new Color3(1.0, 0.45, 0.08);
+        return this.fireMaterial;
+    }
+
+    private getFireCoreMaterial(): StandardMaterial {
+        if (this.fireCoreMaterial) return this.fireCoreMaterial;
+
+        const tex = new DynamicTexture("warningFireCoreTexture", { width: 128, height: 256 }, this.scene, true);
+        const ctx = tex.getContext();
+        const grad = ctx.createLinearGradient(64, 256, 64, 0);
+        grad.addColorStop(0.0, "rgba(255,255,255,0)");
+        grad.addColorStop(0.18, "rgba(255,230,120,0.75)");
+        grad.addColorStop(0.52, "rgba(255,248,210,0.95)");
+        grad.addColorStop(1.0, "rgba(255,255,255,0)");
+
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(64, 8);
+        ctx.lineTo(92, 52);
+        ctx.lineTo(98, 122);
+        ctx.lineTo(80, 190);
+        ctx.lineTo(64, 244);
+        ctx.lineTo(50, 192);
+        ctx.lineTo(30, 122);
+        ctx.lineTo(36, 52);
+        ctx.fill();
+
+        tex.update();
+
+        this.fireCoreMaterial = new StandardMaterial("warningFireCoreMat", this.scene);
+        this.fireCoreMaterial.diffuseTexture = tex;
+        this.fireCoreMaterial.opacityTexture = tex;
+        this.fireCoreMaterial.useAlphaFromDiffuseTexture = true;
+        this.fireCoreMaterial.disableLighting = true;
+        this.fireCoreMaterial.backFaceCulling = false;
+        this.fireCoreMaterial.emissiveColor = new Color3(1.0, 0.95, 0.7);
+        return this.fireCoreMaterial;
+    }
+
+    private getSmokeMaterial(): StandardMaterial {
+        if (this.smokeMaterial) return this.smokeMaterial;
+
+        const tex = new DynamicTexture("warningSmokeTexture", { width: 256, height: 256 }, this.scene, true);
+        const ctx = tex.getContext();
+        const grad = ctx.createRadialGradient(128, 138, 12, 128, 128, 104);
+        grad.addColorStop(0.0, "rgba(90,90,90,0.52)");
+        grad.addColorStop(0.45, "rgba(70,70,70,0.28)");
+        grad.addColorStop(1.0, "rgba(30,30,30,0)");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(128, 128, 104, 0, Math.PI * 2);
+        ctx.fill();
+        tex.update();
+
+        this.smokeMaterial = new StandardMaterial("warningSmokeMat", this.scene);
+        this.smokeMaterial.diffuseTexture = tex;
+        this.smokeMaterial.opacityTexture = tex;
+        this.smokeMaterial.useAlphaFromDiffuseTexture = true;
+        this.smokeMaterial.disableLighting = true;
+        this.smokeMaterial.backFaceCulling = false;
+        this.smokeMaterial.emissiveColor = new Color3(0.14, 0.14, 0.14);
+        return this.smokeMaterial;
+    }
+
+    private getFireGlowMaterial(): StandardMaterial {
+        if (this.fireGlowMaterial) return this.fireGlowMaterial;
+
+        const tex = new DynamicTexture("warningFireGlowTexture", { width: 256, height: 256 }, this.scene, true);
+        const ctx = tex.getContext();
+        const grad = ctx.createRadialGradient(128, 128, 18, 128, 128, 110);
+        grad.addColorStop(0.0, "rgba(255,245,180,0.82)");
+        grad.addColorStop(0.28, "rgba(255,160,40,0.48)");
+        grad.addColorStop(0.7, "rgba(255,80,10,0.14)");
+        grad.addColorStop(1.0, "rgba(255,80,10,0)");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(128, 128, 110, 0, Math.PI * 2);
+        ctx.fill();
+        tex.update();
+
+        this.fireGlowMaterial = new StandardMaterial("warningFireGlowMat", this.scene);
+        this.fireGlowMaterial.diffuseTexture = tex;
+        this.fireGlowMaterial.opacityTexture = tex;
+        this.fireGlowMaterial.useAlphaFromDiffuseTexture = true;
+        this.fireGlowMaterial.disableLighting = true;
+        this.fireGlowMaterial.backFaceCulling = false;
+        this.fireGlowMaterial.emissiveColor = new Color3(1.0, 0.55, 0.16);
+        return this.fireGlowMaterial;
     }
 }
 
