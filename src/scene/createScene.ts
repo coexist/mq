@@ -1,6 +1,5 @@
 import { Engine, Scene, Color4, DirectionalLight, Vector3, HemisphericLight, DefaultRenderingPipeline, Color3 } from "@babylonjs/core";
 import { setupMapCamera } from "../camera/MapCameraController";
-import { generateTerrain } from "../terrain/TerrainGenerator";
 import { createOcean } from "../ocean/OceanRenderer";
 
 export function createMainScene(engine: Engine, canvas: HTMLCanvasElement): Scene {
@@ -35,8 +34,7 @@ export function createMainScene(engine: Engine, canvas: HTMLCanvasElement): Scen
     // Create ocean first
     createOcean(scene);
 
-    // Generate procedural island terrain
-    generateTerrain(scene);
+    // Terrain is generated dynamically in App.ts after layout is calculated
 
     return scene;
 }

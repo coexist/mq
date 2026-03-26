@@ -4,8 +4,7 @@ import { createNoise2D } from "simplex-noise";
 // Create a single noise instance for the whole app session
 const noise2D = createNoise2D();
 
-export function getElevationAt(x: number, z: number): number {
-    const size = 500;
+export function getElevationAt(x: number, z: number, size: number = 500): number {
     const maxDistance = size / 2;
     
     // Calculate distance from center to create falloff
@@ -16,10 +15,11 @@ export function getElevationAt(x: number, z: number): number {
     let falloff = 1.0 - normalizedDist;
     falloff = falloff * falloff * (3.0 - 2.0 * falloff);
 
-    // Calculate noise
+    // Calculate noise. 
+    // Frequency scales inversely with size so larger islands have larger, sprawling hills rather than noisy spikes
     let noiseVal = 0;
     let amplitude = 18;
-    let frequency = 0.004;
+    let frequency = 0.004 * (500 / size);
 
     for (let octave = 0; octave < 4; octave++) {
         noiseVal += noise2D(x * frequency, z * frequency) * amplitude;
@@ -45,9 +45,11 @@ export function getElevationAt(x: number, z: number): number {
     return elevation;
 }
 
-export function generateTerrain(scene: Scene): void {
-    const size = 500;
-    const subdivisions = 120; // Slightly higher rez for terracing
+export function generateTerrain(scene: Scene, size: number = 500): Mesh | null {
+    // Inversely scale subdivisions with terrain size:
+    // small island (500) → 400 subdivisions (high resolution)
+    // large island (2000+) → ~100 subdivisions (still smooth at scale)
+    const subdivisions = Math.max(100, Math.min(400, Math.round(400 * (500 / size))));
 
     const ground = MeshBuilder.CreateGround("terrain", {
         width: size,
@@ -57,7 +59,7 @@ export function generateTerrain(scene: Scene): void {
     }, scene);
     
     const positions = ground.getVerticesData(VertexBuffer.PositionKind);
-    if (!positions) return;
+    if (!positions) return null;
 
     const colors: number[] = [];
 
@@ -65,7 +67,7 @@ export function generateTerrain(scene: Scene): void {
         const x = positions[i];
         const z = positions[i + 2];
         
-        const elevation = getElevationAt(x, z);
+        const elevation = getElevationAt(x, z, size);
         positions[i + 1] = elevation;
 
         // Color mapping based on elevation
@@ -103,4 +105,6 @@ export function generateTerrain(scene: Scene): void {
     const material = new StandardMaterial("terrainMat", scene);
     material.specularColor = new Color3(0.02, 0.02, 0.02); // Very low specularity
     ground.material = material;
+    
+    return ground;
 }

@@ -9,12 +9,11 @@ export class BuildingFactory {
     private fireCoreMaterial: StandardMaterial | null = null;
     private fireGlowMaterial: StandardMaterial | null = null;
     private smokeMaterial: StandardMaterial | null = null;
-    private activeFireTarget: Mesh | null = null;
-    private activeFireLight: PointLight | null = null;
-    private readonly experimentalFireQueueName = "CLUSTER.QA.QM10.Q17";
+    private activeFireTargets = new Map<string, Mesh>();
+    private activeFireLights = new Map<string, PointLight>();
 
     constructor(private scene: Scene) {
-        this.scene.onBeforeRenderObservable.add(() => this.tickExperimentalFire());
+        this.scene.onBeforeRenderObservable.add(() => this.tickWarningFires());
     }
 
     public createBuilding(data: BuildingLayoutData): Mesh {
@@ -53,7 +52,7 @@ export class BuildingFactory {
 
         this.applyDataVisuals(building, data);
         this.trackedBuildings.add(building);
-        this.syncExperimentalWarningFire(this.getTrackedBuildings());
+        this.syncWarningFires(this.getTrackedBuildings());
 
         return building;
     }
@@ -69,31 +68,31 @@ export class BuildingFactory {
         };
         this.applyDataVisuals(mesh, data);
         this.trackedBuildings.add(mesh);
-        this.syncExperimentalWarningFire(this.getTrackedBuildings());
+        this.syncWarningFires(this.getTrackedBuildings());
     }
 
-    public syncExperimentalWarningFire(buildings: Iterable<Mesh>): void {
-        let preferredTarget: Mesh | null = null;
-        let fallbackTarget: Mesh | null = null;
+    public syncWarningFires(buildings: Iterable<Mesh>): void {
+        const nextTargets = new Map<string, Mesh>();
 
         for (const mesh of buildings) {
-            const age = mesh.metadata?.age ?? 0;
-            const isWarning = age > 300 && age <= 1800;
-            if (!isWarning) continue;
-
-            if (!fallbackTarget) fallbackTarget = mesh;
-            if (mesh.name === this.experimentalFireQueueName) {
-                preferredTarget = mesh;
-                break;
+            const capacity = Math.max(1, mesh.metadata?.capacity ?? 1);
+            const depth = mesh.metadata?.depth ?? 0;
+            const fillRatio = depth / capacity;
+            if (fillRatio >= 0.9) {
+                nextTargets.set(mesh.name, mesh);
             }
         }
 
-        const nextTarget = preferredTarget ?? fallbackTarget;
-        if (nextTarget === this.activeFireTarget) return;
+        for (const [name, mesh] of nextTargets.entries()) {
+            if (!this.activeFireTargets.has(name)) {
+                this.attachWarningFire(mesh);
+            }
+        }
 
-        this.clearExperimentalFire();
-        if (nextTarget) {
-            this.attachExperimentalFire(nextTarget);
+        for (const [name] of this.activeFireTargets.entries()) {
+            if (!nextTargets.has(name)) {
+                this.clearWarningFire(name);
+            }
         }
     }
 
@@ -108,19 +107,22 @@ export class BuildingFactory {
     }
 
     private applyDataVisuals(mesh: Mesh, data: BuildingLayoutData): void {
-        // Age -> color thresholds
-        let color = new Color3(0.2, 0.6, 1.0); // Cool blue (< 300s)
-        let statusKey = "blue";
-        if (data.age > 1800) {
-            color = new Color3(1, 0, 0); // Red
-            statusKey = "red";
-        } else if (data.age > 300) {
-            color = new Color3(1, 0.6, 0); // Amber
-            statusKey = "amber";
-        }
-
-        // Depth -> emissive intensity / window coverage
         const fillRatio = Math.min(1.0, data.depth / Math.max(1, data.capacity));
+
+        // Queue fill thresholds:
+        // <5% blue, 5-50% yellow, 50-90% orange, >90% red with fire.
+        let color = new Color3(0.2, 0.6, 1.0);
+        let statusKey = "blue";
+        if (fillRatio >= 0.9) {
+            color = new Color3(1, 0.16, 0.1);
+            statusKey = "red";
+        } else if (fillRatio >= 0.5) {
+            color = new Color3(1, 0.5, 0.08);
+            statusKey = "orange";
+        } else if (fillRatio >= 0.05) {
+            color = new Color3(1, 0.88, 0.24);
+            statusKey = "yellow";
+        }
         
         // Cache materials to save performance. We'll quantize fillRatio to 10 buckets
         const fillBucket = Math.floor(fillRatio * 10);
@@ -153,43 +155,54 @@ export class BuildingFactory {
             const marginX = winW * 0.25;
             const marginY = winH * 0.3;
             
-            // Draw window rectangles
-            ctx.fillStyle = color.toHexString();
+            // Draw every floor with a bright white base, then add colored queue
+            // signal accents to the active portion so white remains the dominant
+            // read across the whole tower.
             const activeRows = Math.round((fillBucket / 10) * rows);
             
             for (let r = 0; r < rows; r++) {
-                // In canvas, y=0 is top. We fill from bottom (r = rows-1) upwards.
-                if (r >= rows - activeRows) {
-                    for (let c = 0; c < cols; c++) {
-                         // Add a tiny random chance for a window to be off to look organic
-                         if (Math.random() > 0.1) {
-                             ctx.fillRect(
-                                 c * winW + marginX, 
-                                 r * winH + marginY, 
-                                 winW - (marginX * 2), 
-                                 winH - (marginY * 2)
-                             );
-                         }
+                const isActiveRow = r >= rows - activeRows;
+
+                for (let c = 0; c < cols; c++) {
+                    if (Math.random() <= 0.06) {
+                        continue;
                     }
-                } else {
-                    // Dim, inactive windows
-                    ctx.fillStyle = "#111111";
-                    for (let c = 0; c < cols; c++) {
+
+                    const x = c * winW + marginX;
+                    const y = r * winH + marginY;
+                    const width = winW - (marginX * 2);
+                    const height = winH - (marginY * 2);
+
+                    // Bright white base windows on every floor.
+                    ctx.fillStyle = "rgba(255,255,255,0.82)";
+                    ctx.fillRect(x, y, width, height);
+
+                    if (isActiveRow) {
+                        // Colored inset so the queue state is legible without
+                        // losing the white-lit building language.
+                        ctx.fillStyle = color.toHexString();
                         ctx.fillRect(
-                            c * winW + marginX, 
-                            r * winH + marginY, 
-                            winW - (marginX * 2), 
-                            winH - (marginY * 2)
+                            x + (width * 0.18),
+                            y + (height * 0.18),
+                            width * 0.64,
+                            height * 0.64
+                        );
+                    } else {
+                        ctx.fillStyle = "rgba(210,225,255,0.2)";
+                        ctx.fillRect(
+                            x + (width * 0.24),
+                            y + (height * 0.24),
+                            width * 0.52,
+                            height * 0.52
                         );
                     }
-                    ctx.fillStyle = color.toHexString(); // restore emissive color
                 }
             }
             tex.update();
             
             material.emissiveTexture = tex;
             material.emissiveColor = new Color3(1, 1, 1); // Texture dictates actual color
-            material.emissiveIntensity = 2.0; // Bloom multiplier
+            material.emissiveIntensity = 2.1 + (fillRatio * 0.6);
 
             this.materials.set(matKey, material);
         }
@@ -197,7 +210,7 @@ export class BuildingFactory {
         mesh.material = material;
     }
 
-    private attachExperimentalFire(mesh: Mesh): void {
+    private attachWarningFire(mesh: Mesh): void {
         const height = mesh.getBoundingInfo().boundingBox.extendSize.y * 2;
         const fireRoot = MeshBuilder.CreateBox(`${mesh.name}_fire_root`, { size: 0.1 }, this.scene);
         fireRoot.parent = mesh;
@@ -297,66 +310,71 @@ export class BuildingFactory {
         light.intensity = 4.2;
         light.range = 22;
 
-        this.activeFireTarget = mesh;
-        this.activeFireLight = light;
+        this.activeFireTargets.set(mesh.name, mesh);
+        this.activeFireLights.set(mesh.name, light);
     }
 
-    private tickExperimentalFire(): void {
-        if (!this.activeFireTarget) return;
-
-        const fireRoot = this.activeFireTarget.getChildren(undefined, false)
-            .find((child) => child.name.endsWith("_fire_root"));
-        if (!fireRoot) return;
+    private tickWarningFires(): void {
+        if (this.activeFireTargets.size === 0) return;
 
         const time = performance.now() * 0.004;
-        const rootMesh = fireRoot as Mesh;
-        rootMesh.position.x = Math.sin(time * 0.9) * 0.12;
-        rootMesh.position.z = Math.cos(time * 0.7) * 0.12;
+        for (const [name, targetMesh] of this.activeFireTargets.entries()) {
+            const fireRoot = targetMesh.getChildren(undefined, false)
+                .find((child) => child.name.endsWith("_fire_root"));
+            if (!fireRoot) continue;
 
-        for (const childNode of rootMesh.getChildren(undefined, false)) {
-            const child = childNode as Mesh;
-            if (child.metadata?.type === "firePlane") {
-                const phase = child.metadata.phase ?? 0;
-                const wobble = child.metadata.wobble ?? 0.16;
-                const lift = 1 + (Math.sin(time * 2.7 + phase) * 0.12);
-                child.scaling.y = (child.metadata.baseScaleY ?? 1) * (0.86 + (lift * 0.22));
-                child.scaling.x = (child.metadata.baseScaleX ?? 1) * (0.94 + (Math.cos(time * 3.5 + phase) * wobble));
-                child.position.y = (child.metadata.baseHeight ?? 0) + (Math.sin(time * 3.2 + phase) * 0.16);
-            } else if (child.metadata?.type === "fireCore") {
-                const phase = child.metadata.phase ?? 0;
-                child.scaling.y = 0.88 + (Math.sin(time * 4.4 + phase) * 0.12);
-                child.scaling.x = 0.9 + (Math.cos(time * 5.0 + phase) * 0.08);
-            } else if (child.metadata?.type === "fireGlow") {
-                const pulse = 0.92 + (Math.sin(time * 4.1) * 0.06);
-                child.scaling.x = pulse;
-                child.scaling.y = pulse;
-            } else if (child.metadata?.type === "smokePlane") {
-                const phase = child.metadata.phase ?? 0;
-                child.scaling.setAll(0.96 + (Math.sin(time * 0.6 + phase) * 0.08));
-                child.position.y = child.metadata.baseY + (Math.sin(time * 0.8 + phase) * 0.28);
-                child.position.x = (child.metadata.driftX ?? 0) + (Math.sin(time * 0.55 + phase) * 0.16);
-                child.rotation.y += 0.0018;
+            const rootMesh = fireRoot as Mesh;
+            rootMesh.position.x = Math.sin(time * 0.9 + targetMesh.uniqueId) * 0.12;
+            rootMesh.position.z = Math.cos(time * 0.7 + targetMesh.uniqueId) * 0.12;
+
+            for (const childNode of rootMesh.getChildren(undefined, false)) {
+                const child = childNode as Mesh;
+                if (child.metadata?.type === "firePlane") {
+                    const phase = child.metadata.phase ?? 0;
+                    const wobble = child.metadata.wobble ?? 0.16;
+                    const lift = 1 + (Math.sin(time * 2.7 + phase) * 0.12);
+                    child.scaling.y = (child.metadata.baseScaleY ?? 1) * (0.86 + (lift * 0.22));
+                    child.scaling.x = (child.metadata.baseScaleX ?? 1) * (0.94 + (Math.cos(time * 3.5 + phase) * wobble));
+                    child.position.y = (child.metadata.baseHeight ?? 0) + (Math.sin(time * 3.2 + phase) * 0.16);
+                } else if (child.metadata?.type === "fireCore") {
+                    const phase = child.metadata.phase ?? 0;
+                    child.scaling.y = 0.88 + (Math.sin(time * 4.4 + phase) * 0.12);
+                    child.scaling.x = 0.9 + (Math.cos(time * 5.0 + phase) * 0.08);
+                } else if (child.metadata?.type === "fireGlow") {
+                    const pulse = 0.92 + (Math.sin(time * 4.1) * 0.06);
+                    child.scaling.x = pulse;
+                    child.scaling.y = pulse;
+                } else if (child.metadata?.type === "smokePlane") {
+                    const phase = child.metadata.phase ?? 0;
+                    child.scaling.setAll(0.96 + (Math.sin(time * 0.6 + phase) * 0.08));
+                    child.position.y = child.metadata.baseY + (Math.sin(time * 0.8 + phase) * 0.28);
+                    child.position.x = (child.metadata.driftX ?? 0) + (Math.sin(time * 0.55 + phase) * 0.16);
+                    child.rotation.y += 0.0018;
+                }
             }
-        }
 
-        if (this.activeFireLight) {
-            this.activeFireLight.intensity = 4.1 + (Math.sin(time * 5.2) * 0.75) + (Math.sin(time * 9.1) * 0.35);
+            const light = this.activeFireLights.get(name);
+            if (light) {
+                light.intensity = 4.1 + (Math.sin(time * 5.2 + targetMesh.uniqueId) * 0.75) + (Math.sin(time * 9.1 + targetMesh.uniqueId) * 0.35);
+            }
         }
     }
 
-    private clearExperimentalFire(): void {
-        if (this.activeFireLight) {
-            this.activeFireLight.dispose();
-            this.activeFireLight = null;
+    private clearWarningFire(meshName: string): void {
+        const light = this.activeFireLights.get(meshName);
+        if (light) {
+            light.dispose();
+            this.activeFireLights.delete(meshName);
         }
 
-        if (this.activeFireTarget) {
-            for (const child of this.activeFireTarget.getChildren(undefined, false)) {
+        const targetMesh = this.activeFireTargets.get(meshName);
+        if (targetMesh) {
+            for (const child of targetMesh.getChildren(undefined, false)) {
                 if (child.name.includes("_fire_")) {
                     child.dispose();
                 }
             }
-            this.activeFireTarget = null;
+            this.activeFireTargets.delete(meshName);
         }
     }
 

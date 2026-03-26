@@ -1,6 +1,9 @@
 import { TopologyData } from "./TopologyTypes";
 
 export class TopologyLoader {
+    private readonly hotspotThreshold = 8;   // 0.8% of queues
+    private readonly elevatedThreshold = 45; // 4.5% of queues including hotspots
+
     public async loadInitialData(): Promise<TopologyData> {
         return this.getMockData();
     }
@@ -13,8 +16,8 @@ export class TopologyLoader {
         const clusters: any[] = [];
         const channels: any[] = [];
 
-        // Generate 3 clusters
-        const clusterNames = ["CLUSTER.PROD", "CLUSTER.QA", "CLUSTER.DEV"];
+        // Generate 5 clusters
+        const clusterNames = ["CLUSTER.PROD", "CLUSTER.QA", "CLUSTER.DEV", "CLUSTER.UAT", "CLUSTER.SANDBOX"];
         
         for (let c = 0; c < clusterNames.length; c++) {
             const clusterName = clusterNames[c];
@@ -28,8 +31,8 @@ export class TopologyLoader {
                 const qmName = `QM${c}${q}`;
                 const queues = [];
                 
-                // 5 to 15 queues per QM
-                const numQueues = 5 + ((c + q) % 10);
+                // ~200 to 230 queues per QM
+                const numQueues = 200 + ((c + q) % 30);
                 
                 for (let i = 0; i < numQueues; i++) {
                     const queueName = `${clusterName}.${qmName}.Q${i}`;
@@ -37,29 +40,42 @@ export class TopologyLoader {
                     // Capacity between 1000 and 20000
                     const capacity = 1000 + (((c + q + i) * 3457) % 19000);
                     
-                    // Fluctuating depth
+                    // Fluctuating depth with a very strong near-zero bias.
+                    // Most queues sit at 0-1, a small elevated band rises above that,
+                    // and only a tiny hotspot population carries meaningful backlog.
                     const cycleSpeed = 0.05 + ((i % 5) * 0.02);
                     const phase = i * 1.5;
-                    const depthSine = Math.sin(this.counter * cycleSpeed + phase);
-                    
-                    // Transform sine (-1 to 1) into a 0 to capacity value, with a bias towards 0 so it's not always full
-                    // depthSine is -1 to 1. make it 0 to 1
-                    let depthRatio = (depthSine + 1) / 2;
-                    // square it so it favors lower values
-                    depthRatio = depthRatio * depthRatio; 
-                    
-                    const depth = Math.floor(depthRatio * capacity * 1.1); // sometimes over max capacity
-                    
-                    // Fluctuating age
+                    const wave = (Math.sin(this.counter * cycleSpeed + phase) + 1) / 2;
+                    const queueProfile = Math.abs((((c + 1) * 73856093) ^ ((q + 1) * 19349663) ^ ((i + 1) * 83492791))) % 1000;
+
+                    let depth = 0;
                     let age = 0;
-                    if (depth > 0) {
-                        age = Math.floor(((Math.sin(this.counter * 0.02) + 1) / 2) * 2500); // 0 to 2500
+
+                    if (queueProfile < this.hotspotThreshold) {
+                        const hotspotRatio = 0.08 + (wave * wave * 0.42);
+                        depth = Math.max(5, Math.floor(capacity * hotspotRatio));
+                        age = Math.floor(600 + (wave * 2600));
+                    } else if (queueProfile < this.elevatedThreshold) {
+                        const elevatedMax = Math.max(4, Math.min(120, Math.floor(capacity * 0.012)));
+                        depth = 2 + Math.floor(wave * elevatedMax);
+                        age = Math.floor(90 + (wave * 900));
+                    } else {
+                        if (wave > 0.992) {
+                            depth = 3;
+                            age = Math.floor(60 + (wave * 120));
+                        } else if (wave > 0.975) {
+                            depth = 2;
+                            age = Math.floor(30 + (wave * 90));
+                        } else if (wave > 0.9) {
+                            depth = 1;
+                            age = Math.floor(wave * 20);
+                        }
                     }
                     
                     queues.push({
                         name: queueName,
                         capacity,
-                        depth: Math.max(0, depth),
+                        depth,
                         oldestMessageAgeSeconds: age
                     });
                 }
@@ -96,6 +112,20 @@ export class TopologyLoader {
             toCluster: "CLUSTER.DEV", toQueueManager: "QM20",
             status: (this.counter % 40 > 35) ? "ERROR" : "RUNNING",
             traffic: 0.1
+        });
+
+        channels.push({
+            fromCluster: "CLUSTER.DEV", fromQueueManager: "QM20",
+            toCluster: "CLUSTER.SANDBOX", toQueueManager: "QM40",
+            status: "RUNNING",
+            traffic: 0.5
+        });
+
+        channels.push({
+            fromCluster: "CLUSTER.PROD", fromQueueManager: "QM02",
+            toCluster: "CLUSTER.UAT", toQueueManager: "QM30",
+            status: (this.counter % 20 > 15) ? "WARNING" : "RUNNING",
+            traffic: 0.6
         });
 
         return {

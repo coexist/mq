@@ -3,13 +3,24 @@ import { Cluster } from "../data/TopologyTypes";
 import { layoutClusterCity } from "../city/ClusterCityLayout";
 import { CityLayoutData } from "../data/LayoutTypes";
 
-export function layoutWorld(clusters: Cluster[]): CityLayoutData[] {
+export interface WorldLayoutResult {
+    cities: CityLayoutData[];
+    recommendedWorldSize: number;
+}
+
+export function layoutWorld(clusters: Cluster[]): WorldLayoutResult {
     const cities: CityLayoutData[] = [];
     const numClusters = clusters.length;
 
-    // Radius from center of island to place cities
-    // Depends on how many clusters there are
-    const worldRadius = 150; 
+    // Radius from center of island to place cities — larger = more spread apart
+    let worldRadius = 400; 
+    
+    // Scale radius automatically if we have lots of clusters
+    if (numClusters > 5) {
+        worldRadius = 400 + (numClusters * 40);
+    }
+    
+    let maxDistanceFound = 0;
 
     clusters.forEach((cluster, index) => {
         // Distribute cities in a circle around the center of the world
@@ -30,6 +41,18 @@ export function layoutWorld(clusters: Cluster[]): CityLayoutData[] {
 
         const districts = layoutClusterCity(cluster, center);
 
+        districts.forEach(d => {
+            const distOrigin = Vector3.Distance(new Vector3(0, 0, 0), d.center);
+            // Add the half-diagonal of the district footprint so we account for
+            // the outer edge of the building grid, not just the district center
+            const halfDiag = Math.sqrt(
+                (d.dimensions.width  * d.dimensions.width) +
+                (d.dimensions.depth  * d.dimensions.depth)
+            ) / 2;
+            const outerEdge = distOrigin + halfDiag;
+            if (outerEdge > maxDistanceFound) maxDistanceFound = outerEdge;
+        });
+
         cities.push({
             clusterName: cluster.name,
             center,
@@ -37,5 +60,8 @@ export function layoutWorld(clusters: Cluster[]): CityLayoutData[] {
         });
     });
 
-    return cities;
+    // The terrain size is a diameter (width/height), so we double the max radius and add generous padding (150 on all sides)
+    const recommendedWorldSize = (maxDistanceFound * 2) + 300;
+
+    return { cities, recommendedWorldSize };
 }

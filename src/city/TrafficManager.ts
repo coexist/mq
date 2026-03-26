@@ -1,4 +1,4 @@
-import { Scene, Mesh, MeshBuilder, StandardMaterial, Color3, InstancedMesh, Vector3 } from "@babylonjs/core";
+import { Scene, Mesh, MeshBuilder, StandardMaterial, Color3, InstancedMesh, Vector3, Quaternion } from "@babylonjs/core";
 import { CityLayoutData, DistrictLayoutData } from "../data/LayoutTypes";
 import { MeshWithCity } from "./BuildingManager";
 import { HighwayLayoutData } from "../network/ChannelMapper";
@@ -217,7 +217,6 @@ export class TrafficManager {
             const laneVector = end.subtract(start);
             if (laneVector.length() < 10) return;
 
-            const heading = Math.atan2(laneVector.z, laneVector.x);
             const perpendicular = new Vector3(-endpoints.direction.z, 0, endpoints.direction.x);
             const roadHeightOffset = 0.72;
             let spawned = 0;
@@ -238,7 +237,7 @@ export class TrafficManager {
 
                 const pos = Vector3.Lerp(car.from, car.to, car.progress).add(car.lateralOffset);
                 car.mesh.position.set(pos.x, pos.y + roadHeightOffset, pos.z);
-                car.mesh.rotation.y = direction > 0 ? heading : heading + Math.PI;
+                this.applyConnectorOrientation(car);
 
                 spawned++;
             }
@@ -278,6 +277,32 @@ export class TrafficManager {
 
             const pos = Vector3.Lerp(car.from, car.to, car.progress).add(car.lateralOffset);
             car.mesh.position.set(pos.x, pos.y + 0.72, pos.z);
+            this.applyConnectorOrientation(car);
         });
+    }
+
+    private applyConnectorOrientation(car: ConnectorCarData): void {
+        const xAxis = car.to.subtract(car.from);
+        if (xAxis.lengthSquared() < 0.0001) return;
+        xAxis.normalize();
+
+        let referenceUp = Vector3.UpReadOnly;
+        let zAxis = Vector3.Cross(xAxis, referenceUp);
+        if (zAxis.lengthSquared() < 0.0001) {
+            referenceUp = Vector3.Forward();
+            zAxis = Vector3.Cross(xAxis, referenceUp);
+        }
+
+        zAxis.normalize();
+        const yAxis = Vector3.Cross(zAxis, xAxis).normalize();
+
+        if (!car.mesh.rotationQuaternion) {
+            car.mesh.rotationQuaternion = new Quaternion();
+        }
+
+        // Cars are modeled with their long axis along local +X, so build a full
+        // orthonormal basis with road tangent as the X axis.
+        Quaternion.RotationQuaternionFromAxisToRef(xAxis, yAxis, zAxis, car.mesh.rotationQuaternion);
+        car.mesh.rotation.set(0, 0, 0);
     }
 }

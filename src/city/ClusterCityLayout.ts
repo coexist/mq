@@ -3,7 +3,7 @@ import { Cluster } from "../data/TopologyTypes";
 import { layoutDistrict } from "./DistrictLayout";
 import { DistrictLayoutData } from "../data/LayoutTypes";
 
-export function layoutClusterCity(cluster: Cluster, cityCenter: Vector3): DistrictLayoutData[] {
+export function layoutClusterCity(cluster: Cluster, cityCenter: Vector3, worldSize: number = 500): DistrictLayoutData[] {
     const districts: DistrictLayoutData[] = [];
     const qms = cluster.queueManagers;
     const numQms = qms.length;
@@ -26,11 +26,11 @@ export function layoutClusterCity(cluster: Cluster, cityCenter: Vector3): Distri
 
         const districtAbsolute = cityCenter.add(new Vector3(localX, 0, localZ));
 
-        const layoutResult = layoutDistrict(qm, districtAbsolute);
+        const layoutResult = layoutDistrict(qm, districtAbsolute, worldSize);
 
         districts.push({
             qmName: qm.name,
-            center: layoutResult.districtCenter,
+            center: layoutResult.center,
             dimensions: layoutResult.dimensions,
             buildings: layoutResult.buildings
         });

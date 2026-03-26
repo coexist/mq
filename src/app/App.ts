@@ -359,14 +359,14 @@ export class App {
         let frameCount = 0;
         this.engine.runRenderLoop(() => {
             // Per-frame LOD -- cheaply toggle visibility based on zoom level
-            this.lodManager.update(this.buildingManager.buildings, this.buildingManager.districts);
+            const cameraStateChanged = this.lodManager.update(this.buildingManager.buildings, this.buildingManager.districts);
 
             // Animate traffic smoothly synchronized cleanly to the renderer delta loop
             const latestLayouts = (this as any).latestCityLayouts;
             if (this.trafficManager && latestLayouts) {
                 // Ensure the active pool is culled seamlessly if LOD completely changed locally outside of 2sec telemetry loop
                 const latestHighways = (this as any).latestHighwayLayouts;
-                if (latestHighways) {
+                if (latestHighways && cameraStateChanged) {
                     this.trafficManager.syncPool(this.buildingManager.districts, this.lodManager.currentTier, latestLayouts, latestHighways);
                 }
                 this.trafficManager.tick(this.engine.getDeltaTime());

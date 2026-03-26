@@ -1,9 +1,9 @@
 import { Vector3 } from "@babylonjs/core";
 import { QueueManager } from "../data/TopologyTypes";
 import { getElevationAt } from "../terrain/TerrainGenerator";
-import { BuildingLayoutData } from "../data/LayoutTypes";
+import { DistrictLayoutData, BuildingLayoutData } from "../data/LayoutTypes";
 
-export function layoutDistrict(qm: QueueManager, absoluteDistrictPos: Vector3): any {
+export function layoutDistrict(qm: QueueManager, absoluteDistrictPos: Vector3, worldSize: number = 500): DistrictLayoutData {
     const buildings: BuildingLayoutData[] = [];
     const queues = qm.queues;
     
@@ -15,8 +15,8 @@ export function layoutDistrict(qm: QueueManager, absoluteDistrictPos: Vector3): 
     const offsetRangeX = ((columns - 1) * spacing) / 2;
     const offsetRangeZ = ((totalRows - 1) * spacing) / 2;
 
-    // Sample terrain elevation at the center of the district
-    const elevation = getElevationAt(absoluteDistrictPos.x, absoluteDistrictPos.z);
+    // Sample terrain elevation at the exact center by passing worldSize
+    const elevation = getElevationAt(absoluteDistrictPos.x, absoluteDistrictPos.z, worldSize);
     
     // Set district center Y to the terrain surface
     const districtCenter = new Vector3(absoluteDistrictPos.x, elevation, absoluteDistrictPos.z);
@@ -45,13 +45,13 @@ export function layoutDistrict(qm: QueueManager, absoluteDistrictPos: Vector3): 
         });
     });
 
+    const districtWidth = (columns * spacing) + 4;
+    const districtDepth = (totalRows * spacing) + 4;
+
     return {
-        buildings,
-        districtCenter,
-        dimensions: {
-            width: (columns * spacing) + 4,
-            depth: (totalRows * spacing) + 4,
-            height: foundationHeight
-        }
+        qmName: qm.name,
+        center: districtCenter,
+        dimensions: { width: districtWidth, height: foundationHeight, depth: districtDepth },
+        buildings
     };
 }

@@ -8,7 +8,7 @@ export interface CityLayoutData {
 
 export interface DistrictLayoutData {
     qmName: string;
-    center: Vector3;
+    center: Vector3; // Adding this to resolve the TS error
     dimensions: {
         width: number;
         depth: number;

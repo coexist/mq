@@ -6,12 +6,21 @@ export class LabelManager {
     private adt: AdvancedDynamicTexture;
     private labels: Map<string, TextBlock> = new Map();
     private anchors: Map<string, AbstractMesh> = new Map();
+    private lastCameraPosition = new Vector3(Number.NaN, Number.NaN, Number.NaN);
+    private framesSinceVisibilityCheck = 999;
+    private readonly VISIBILITY_CHECK_INTERVAL = 6;
+    private readonly CAMERA_MOVE_EPSILON = 8;
 
     constructor(private scene: Scene) {
         this.adt = AdvancedDynamicTexture.CreateFullscreenUI("UI");
         
         // Tie into before render to update label visibility based on camera distance
         this.scene.onBeforeRenderObservable.add(() => {
+            this.framesSinceVisibilityCheck++;
+            if (this.framesSinceVisibilityCheck < this.VISIBILITY_CHECK_INTERVAL && !this.hasCameraMovedEnough()) {
+                return;
+            }
+
             this.updateLabelsVisibility();
         });
     }
@@ -45,6 +54,8 @@ export class LabelManager {
                 }
             }
         }
+
+        this.updateLabelsVisibility(true);
     }
 
     private upsertLabel(id: string, text: string, position: Vector3, isCity: boolean): void {
@@ -79,11 +90,25 @@ export class LabelManager {
         }
     }
 
-    private updateLabelsVisibility(): void {
+    private hasCameraMovedEnough(): boolean {
+        const camera = this.scene.activeCamera;
+        if (!camera) return false;
+        const distance = Vector3.Distance(camera.globalPosition, this.lastCameraPosition);
+        return Number.isNaN(this.lastCameraPosition.x) || distance > this.CAMERA_MOVE_EPSILON;
+    }
+
+    private updateLabelsVisibility(force: boolean = false): void {
         const camera = this.scene.activeCamera;
         if (!camera) return;
 
+        if (!force && this.framesSinceVisibilityCheck < this.VISIBILITY_CHECK_INTERVAL && !this.hasCameraMovedEnough()) {
+            return;
+        }
+
+        this.framesSinceVisibilityCheck = 0;
+
         const camPos = camera.globalPosition;
+        this.lastCameraPosition.copyFrom(camPos);
 
         for (const [id, label] of this.labels.entries()) {
             const anchor = this.anchors.get(id);
