@@ -64,13 +64,11 @@ export class LodManager {
     }
 
     private getLodMaterial(mesh: Mesh): StandardMaterial {
-        const capacity = Math.max(1, mesh.metadata?.capacity ?? 1);
-        const depth = mesh.metadata?.depth ?? 0;
-        const fillRatio = depth / capacity;
+        const age = mesh.metadata?.age ?? 0;
 
-        if (fillRatio >= 0.9) return this.lodMaterials.get("red")!;
-        if (fillRatio >= 0.5) return this.lodMaterials.get("orange")!;
-        if (fillRatio >= 0.05) return this.lodMaterials.get("yellow")!;
+        if (age > 60) return this.lodMaterials.get("red")!;
+        if (age >= 30) return this.lodMaterials.get("orange")!;
+        if (age >= 10) return this.lodMaterials.get("yellow")!;
         return this.lodMaterials.get("blue")!;
     }
 

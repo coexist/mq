@@ -1,8 +1,9 @@
 import { TopologyData } from "./TopologyTypes";
 
 export class TopologyLoader {
-    private readonly hotspotThreshold = 8;   // 0.8% of queues
-    private readonly elevatedThreshold = 45; // 4.5% of queues including hotspots
+    private readonly hotspotThreshold = 10;   // 1.0% of queues
+    private readonly fireThreshold = 3;       // 0.3% of queues
+    private readonly elevatedThreshold = 55;  // 5.5% of queues including hotspots
 
     public async loadInitialData(): Promise<TopologyData> {
         return this.getMockData();
@@ -36,9 +37,19 @@ export class TopologyLoader {
                 
                 for (let i = 0; i < numQueues; i++) {
                     const queueName = `${clusterName}.${qmName}.Q${i}`;
-                    
-                    // Capacity between 1000 and 20000
-                    const capacity = 1000 + (((c + q + i) * 3457) % 19000);
+
+                    const queueProfile = Math.abs((((c + 1) * 73856093) ^ ((q + 1) * 19349663) ^ ((i + 1) * 83492791))) % 1000;
+                    const capacityBand = queueProfile % 100;
+                    let capacity = 5000;
+                    if (capacityBand >= 48 && capacityBand < 84) {
+                        capacity = 10000;
+                    } else if (capacityBand >= 84 && capacityBand < 94) {
+                        capacity = 20000;
+                    } else if (capacityBand >= 94 && capacityBand < 99) {
+                        capacity = 50000;
+                    } else if (capacityBand >= 99) {
+                        capacity = 100000;
+                    }
                     
                     // Fluctuating depth with a very strong near-zero bias.
                     // Most queues sit at 0-1, a small elevated band rises above that,
@@ -46,29 +57,35 @@ export class TopologyLoader {
                     const cycleSpeed = 0.05 + ((i % 5) * 0.02);
                     const phase = i * 1.5;
                     const wave = (Math.sin(this.counter * cycleSpeed + phase) + 1) / 2;
-                    const queueProfile = Math.abs((((c + 1) * 73856093) ^ ((q + 1) * 19349663) ^ ((i + 1) * 83492791))) % 1000;
 
                     let depth = 0;
                     let age = 0;
 
-                    if (queueProfile < this.hotspotThreshold) {
-                        const hotspotRatio = 0.08 + (wave * wave * 0.42);
+                    if (queueProfile < this.fireThreshold) {
+                        const hotspotRatio = 0.75 + (wave * 0.2);
+                        depth = Math.max(25, Math.floor(capacity * hotspotRatio));
+                        age = Math.floor(130 + (wave * 110));
+                    } else if (queueProfile < this.hotspotThreshold) {
+                        const hotspotRatio = 0.18 + (wave * wave * 0.36);
                         depth = Math.max(5, Math.floor(capacity * hotspotRatio));
-                        age = Math.floor(600 + (wave * 2600));
+                        age = Math.floor(65 + (wave * 45));
                     } else if (queueProfile < this.elevatedThreshold) {
-                        const elevatedMax = Math.max(4, Math.min(120, Math.floor(capacity * 0.012)));
+                        const elevatedMax = Math.max(6, Math.min(600, Math.floor(capacity * 0.06)));
                         depth = 2 + Math.floor(wave * elevatedMax);
-                        age = Math.floor(90 + (wave * 900));
+                        age = Math.floor(18 + (wave * 50));
                     } else {
-                        if (wave > 0.992) {
+                        if (wave > 0.997) {
                             depth = 3;
-                            age = Math.floor(60 + (wave * 120));
-                        } else if (wave > 0.975) {
+                            age = Math.floor(70 + (wave * 40));
+                        } else if (wave > 0.985) {
                             depth = 2;
-                            age = Math.floor(30 + (wave * 90));
-                        } else if (wave > 0.9) {
+                            age = Math.floor(32 + (wave * 22));
+                        } else if (wave > 0.93) {
                             depth = 1;
-                            age = Math.floor(wave * 20);
+                            age = Math.floor(10 + (wave * 12));
+                        } else if (wave > 0.7) {
+                            depth = 1;
+                            age = Math.floor(wave * 8);
                         }
                     }
                     

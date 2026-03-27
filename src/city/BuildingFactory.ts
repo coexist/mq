@@ -17,13 +17,12 @@ export class BuildingFactory {
     }
 
     public createBuilding(data: BuildingLayoutData): Mesh {
-        // Size mapping
-        // Height = clamped log10 capacity scale to allow dramatic differences without going crazy high
-        const minHeight = 2;
-        const maxHeight = 40;
-        const scaleFactor = 10;
-        const calcHeight = Math.log10(Math.max(10, data.capacity)) * scaleFactor - 10;
-        const height = Math.max(minHeight, Math.min(maxHeight, calcHeight));
+        // Capacity directly drives building height.
+        // Typical capacities like 5000 and 10000 should read clearly, with room
+        // for a few unusually large queues to stand out.
+        const minHeight = 4;
+        const maxHeight = 90;
+        const height = Math.max(minHeight, Math.min(maxHeight, data.capacity / 1000));
         
         // Footprint variation based on hash of name
         // Mathematically restricted to a maximum 3x3 boundary so it guarantees massive daylight
@@ -75,10 +74,9 @@ export class BuildingFactory {
         const nextTargets = new Map<string, Mesh>();
 
         for (const mesh of buildings) {
-            const capacity = Math.max(1, mesh.metadata?.capacity ?? 1);
+            const age = mesh.metadata?.age ?? 0;
             const depth = mesh.metadata?.depth ?? 0;
-            const fillRatio = depth / capacity;
-            if (fillRatio >= 0.9) {
+            if (age > 120 && depth > 0) {
                 nextTargets.set(mesh.name, mesh);
             }
         }
@@ -108,106 +106,107 @@ export class BuildingFactory {
 
     private applyDataVisuals(mesh: Mesh, data: BuildingLayoutData): void {
         const fillRatio = Math.min(1.0, data.depth / Math.max(1, data.capacity));
+        const rows = 32;
+        const activeRows = data.depth <= 0 ? 0 : Math.max(1, Math.round(fillRatio * rows));
 
-        // Queue fill thresholds:
-        // <5% blue, 5-50% yellow, 50-90% orange, >90% red with fire.
+        // Message age drives the color of lit floors.
         let color = new Color3(0.2, 0.6, 1.0);
         let statusKey = "blue";
-        if (fillRatio >= 0.9) {
+        if (data.age > 60) {
             color = new Color3(1, 0.16, 0.1);
             statusKey = "red";
-        } else if (fillRatio >= 0.5) {
+        } else if (data.age >= 30) {
             color = new Color3(1, 0.5, 0.08);
             statusKey = "orange";
-        } else if (fillRatio >= 0.05) {
+        } else if (data.age >= 10) {
             color = new Color3(1, 0.88, 0.24);
             statusKey = "yellow";
         }
-        
-        // Cache materials to save performance. We'll quantize fillRatio to 10 buckets
-        const fillBucket = Math.floor(fillRatio * 10);
-        const matKey = `bldg_pbr_${statusKey}_${fillBucket}`;
+
+        const matKey = `bldg_pbr_${statusKey}_${activeRows}`;
+        const hoverMatKey = `bldg_pbr_${statusKey}_${activeRows}_hover`;
 
         let material = this.materials.get(matKey);
-        
+        let hoverMaterial = this.materials.get(hoverMatKey);
+
         if (!material) {
-            material = new PBRMaterial(matKey, this.scene);
-            
-            // Glass Skyscraper look
-            material.albedoColor = new Color3(0.05, 0.05, 0.05); // Dark building
-            material.metallic = 0.8; // Highly metallic/reflective
-            material.roughness = 0.2; // Smooth glass
-            material.environmentIntensity = 0.5;
-
-            // Generate procedural window grid texture
-            const texSize = 512;
-            const tex = new DynamicTexture(`tex_${matKey}`, texSize, this.scene, false);
-            const ctx = tex.getContext();
-            
-            // Background (dark glass)
-            ctx.fillStyle = "#000000";
-            ctx.fillRect(0, 0, texSize, texSize);
-            
-            const cols = 8;
-            const rows = 32;
-            const winW = texSize / cols;
-            const winH = texSize / rows;
-            const marginX = winW * 0.25;
-            const marginY = winH * 0.3;
-            
-            // Draw every floor with a bright white base, then add colored queue
-            // signal accents to the active portion so white remains the dominant
-            // read across the whole tower.
-            const activeRows = Math.round((fillBucket / 10) * rows);
-            
-            for (let r = 0; r < rows; r++) {
-                const isActiveRow = r >= rows - activeRows;
-
-                for (let c = 0; c < cols; c++) {
-                    if (Math.random() <= 0.06) {
-                        continue;
-                    }
-
-                    const x = c * winW + marginX;
-                    const y = r * winH + marginY;
-                    const width = winW - (marginX * 2);
-                    const height = winH - (marginY * 2);
-
-                    // Bright white base windows on every floor.
-                    ctx.fillStyle = "rgba(255,255,255,0.82)";
-                    ctx.fillRect(x, y, width, height);
-
-                    if (isActiveRow) {
-                        // Colored inset so the queue state is legible without
-                        // losing the white-lit building language.
-                        ctx.fillStyle = color.toHexString();
-                        ctx.fillRect(
-                            x + (width * 0.18),
-                            y + (height * 0.18),
-                            width * 0.64,
-                            height * 0.64
-                        );
-                    } else {
-                        ctx.fillStyle = "rgba(210,225,255,0.2)";
-                        ctx.fillRect(
-                            x + (width * 0.24),
-                            y + (height * 0.24),
-                            width * 0.52,
-                            height * 0.52
-                        );
-                    }
-                }
-            }
-            tex.update();
-            
-            material.emissiveTexture = tex;
-            material.emissiveColor = new Color3(1, 1, 1); // Texture dictates actual color
-            material.emissiveIntensity = 2.1 + (fillRatio * 0.6);
-
+            material = this.createBuildingMaterial(matKey, color, statusKey, activeRows, false);
             this.materials.set(matKey, material);
         }
 
+        if (statusKey === "blue" && !hoverMaterial) {
+            hoverMaterial = this.createBuildingMaterial(hoverMatKey, color, statusKey, activeRows, true);
+            this.materials.set(hoverMatKey, hoverMaterial);
+        }
+
         mesh.material = material;
+        mesh.metadata.visualCategory = statusKey;
+        mesh.metadata.baseVisibility = statusKey === "blue" ? 0.35 : 1;
+        mesh.metadata.baseMaterial = material;
+        mesh.metadata.hoverMaterial = hoverMaterial ?? material;
+        mesh.visibility = mesh.metadata.baseVisibility;
+    }
+
+    private createBuildingMaterial(
+        key: string,
+        color: Color3,
+        statusKey: string,
+        activeRows: number,
+        brightBlueBase: boolean
+    ): PBRMaterial {
+        const material = new PBRMaterial(key, this.scene);
+        material.albedoColor = new Color3(0.05, 0.05, 0.05);
+        material.metallic = 0.8;
+        material.roughness = 0.2;
+        material.environmentIntensity = 0.5;
+
+        const texSize = 512;
+        const tex = new DynamicTexture(`tex_${key}`, texSize, this.scene, false);
+        const ctx = tex.getContext();
+        ctx.fillStyle = "#000000";
+        ctx.fillRect(0, 0, texSize, texSize);
+
+        const cols = 8;
+        const rows = 32;
+        const winW = texSize / cols;
+        const winH = texSize / rows;
+        const marginX = winW * 0.25;
+        const marginY = winH * 0.3;
+        const brightWhiteAlpha = statusKey === "blue" && !brightBlueBase ? 0.34 : 0.86;
+        const quietWhiteAlpha = statusKey === "blue" && !brightBlueBase ? 0.1 : 0.18;
+        const litInsetAlpha = statusKey === "blue" && !brightBlueBase ? 0.55 : 0.95;
+
+        for (let r = 0; r < rows; r++) {
+            const isActiveRow = r >= rows - activeRows;
+            for (let c = 0; c < cols; c++) {
+                if (Math.random() <= 0.06) continue;
+
+                const x = c * winW + marginX;
+                const y = r * winH + marginY;
+                const width = winW - (marginX * 2);
+                const height = winH - (marginY * 2);
+
+                ctx.fillStyle = `rgba(255,255,255,${brightWhiteAlpha})`;
+                ctx.fillRect(x, y, width, height);
+
+                if (isActiveRow) {
+                    ctx.fillStyle = `rgba(255,255,255,${Math.min(1, brightWhiteAlpha + 0.08)})`;
+                    ctx.fillRect(x + (width * 0.08), y + (height * 0.08), width * 0.84, height * 0.84);
+
+                    ctx.fillStyle = `rgba(${Math.round(color.r * 255)},${Math.round(color.g * 255)},${Math.round(color.b * 255)},${litInsetAlpha})`;
+                    ctx.fillRect(x + (width * 0.18), y + (height * 0.18), width * 0.64, height * 0.64);
+                } else {
+                    ctx.fillStyle = `rgba(210,225,255,${quietWhiteAlpha})`;
+                    ctx.fillRect(x + (width * 0.24), y + (height * 0.24), width * 0.52, height * 0.52);
+                }
+            }
+        }
+
+        tex.update();
+        material.emissiveTexture = tex;
+        material.emissiveColor = new Color3(1, 1, 1);
+        material.emissiveIntensity = (statusKey === "blue" && !brightBlueBase ? 1.15 : 1.75) + ((activeRows / rows) * 0.9);
+        return material;
     }
 
     private attachWarningFire(mesh: Mesh): void {
