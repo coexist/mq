@@ -13,6 +13,7 @@ import { ThemeManager } from "../ui/ThemeManager";
 import { SearchCli, SearchEntity } from "../ui/SearchCli";
 import { TrafficManager } from "../city/TrafficManager";
 import { VegetationManager } from "../terrain/VegetationManager";
+import { TopologyData } from "../data/TopologyTypes";
 
 export class App {
     private engine: Engine;
@@ -28,6 +29,13 @@ export class App {
     private vegetationManager: VegetationManager;
     private highlightLayer: HighlightLayer;
     private selectedMesh: Mesh | null = null;
+    private hoveredTranslucentBuilding: Mesh | null = null;
+    private blueVisibilityDirty = true;
+    private lastInteractionAt = performance.now();
+    private renderFrameCount = 0;
+    private lastBlueSyncTier: "FAR" | "MEDIUM" | "CLOSE" | null = null;
+    private dataLoopTimer: ReturnType<typeof setTimeout> | null = null;
+    private lastTopologySignature: string | null = null;
 
     constructor(private canvas: HTMLCanvasElement) {
         this.engine = new Engine(canvas, true);
@@ -77,11 +85,15 @@ export class App {
                 this.engine.resize();
             }
         });
+        window.addEventListener("wheel", () => this.markInteraction(), { passive: true });
+        window.addEventListener("keydown", () => this.markInteraction());
 
         // Setup interaction
         this.scene.onPointerMove = () => {
+            this.markInteraction();
             const hit = this.scene.pick(this.scene.pointerX, this.scene.pointerY);
             if (hit && hit.pickedMesh && hit.pickedMesh.metadata) {
+                this.updateHoveredBuildingVisibility(hit.pickedMesh as Mesh);
                 const meta = hit.pickedMesh.metadata;
                 
                 let infoHtml = "";
@@ -94,6 +106,15 @@ export class App {
                             <div style="color:#aaa;">Depth:</div><div>${meta.depth} <span style="font-size:10px;color:#888;">(Glow)</span></div>
                             <div style="color:#aaa;">Age:</div><div>${meta.age}s <span style="font-size:10px;color:#888;">(Color)</span></div>
                             <div style="color:#aaa;">Host QM:</div><div>${meta.parentQm}</div>
+                        </div>
+                    `;
+                } else if (meta.type === "district") {
+                    infoHtml = `
+                        <div style="color:#7df; font-weight:bold; margin-bottom:4px;">Queue Manager (District)</div>
+                        <div style="color:#fff; font-size:14px; margin-bottom:8px;">${meta.qmName ?? "Unknown QM"}</div>
+                        <div style="display:grid; grid-template-columns: 90px 1fr; gap:4px; font-size:12px; color:#ddd;">
+                            <div style="color:#aaa;">CPU:</div><div>${Math.round(meta.cpuUsagePercent ?? 0)}% <span style="font-size:10px;color:#888;">(Slab)</span></div>
+                            <div style="color:#aaa;">Memory:</div><div>${Math.round(meta.memoryUsagePercent ?? 0)}% <span style="font-size:10px;color:#888;">(Border)</span></div>
                         </div>
                     `;
                 } else if (meta.type === "channel") {
@@ -111,6 +132,7 @@ export class App {
                     overlay.showEntityInfo(infoHtml);
                 }
             } else {
+                this.updateHoveredBuildingVisibility(null);
                 overlay.showEntityInfo("<div style='color:#888; font-style:italic;'>Hover an entity...</div>");
             }
         };
@@ -139,18 +161,32 @@ export class App {
     private async startDataLoop(overlay: Overlay) {
         // Initial load
         this.updateWorld(overlay);
+        this.scheduleNextWorldUpdate(overlay);
+    }
 
-        // Simulate 2 second interval updates
-        setInterval(() => {
+    private scheduleNextWorldUpdate(overlay: Overlay): void {
+        if (this.dataLoopTimer) {
+            clearTimeout(this.dataLoopTimer);
+        }
+
+        const delayMs = 30000;
+        this.dataLoopTimer = setTimeout(() => {
             this.updateWorld(overlay);
-        }, 2000);
+            this.scheduleNextWorldUpdate(overlay);
+        }, delayMs);
     }
 
     private updateWorld(overlay: Overlay) {
         const data = this.loader.getMockData();
-        
-        // Update overlay
+        const topologySignature = this.buildTopologySignature(data);
+
+        // Update overlay timestamp for the latest poll even if no rendering work is needed.
         overlay.updateTimestamp(data.timestamp);
+
+        if (topologySignature === this.lastTopologySignature) {
+            return;
+        }
+        this.lastTopologySignature = topologySignature;
 
         // 1. Calculate Layout
         const layoutResult = layoutWorld(data.clusters);
@@ -186,9 +222,34 @@ export class App {
         (this as any).latestCityLayouts = cityLayouts;
         (this as any).latestHighwayLayouts = highwayLayouts;
         this.trafficManager.syncPool(this.buildingManager.districts, this.lodManager.currentTier, cityLayouts, highwayLayouts);
+        this.blueVisibilityDirty = true;
 
         // 3. Update search index
         this.updateSearchIndex(highwayLayouts);
+    }
+
+    private buildTopologySignature(data: TopologyData): string {
+        const parts: string[] = [];
+
+        for (const cluster of data.clusters) {
+            parts.push(`c:${cluster.name}`);
+            for (const qm of cluster.queueManagers) {
+                parts.push(`q:${qm.name}:${qm.cpuUsagePercent ?? 0}:${qm.memoryUsagePercent ?? 0}`);
+                for (const queue of qm.queues) {
+                    parts.push(
+                        `${queue.name}:${queue.capacity}:${queue.depth}:${queue.oldestMessageAgeSeconds}`
+                    );
+                }
+            }
+        }
+
+        for (const channel of data.channels) {
+            parts.push(
+                `h:${channel.fromCluster}:${channel.fromQueueManager}:${channel.toCluster}:${channel.toQueueManager}:${channel.status}:${channel.traffic.toFixed(4)}`
+            );
+        }
+
+        return parts.join("|");
     }
 
     private updateSearchIndex(highwayLayouts: ReturnType<typeof mapChannelsToHighways>): void {
@@ -317,6 +378,66 @@ export class App {
         }
         this.selectedMesh = mesh;
         this.highlightLayer.addMesh(mesh, new Color3(1, 1, 0)); // Bright yellow highlight
+        this.blueVisibilityDirty = true;
+    }
+
+    private updateHoveredBuildingVisibility(mesh: Mesh | null): void {
+        if (this.hoveredTranslucentBuilding && this.hoveredTranslucentBuilding !== mesh) {
+            const keepInspectionState = this.selectedMesh === this.hoveredTranslucentBuilding;
+            if (keepInspectionState) {
+                return;
+            }
+            const baseVisibility = this.hoveredTranslucentBuilding.metadata?.baseVisibility ?? 1;
+            this.hoveredTranslucentBuilding.material = this.hoveredTranslucentBuilding.metadata?.baseMaterial ?? this.hoveredTranslucentBuilding.material;
+            this.hoveredTranslucentBuilding.visibility = baseVisibility;
+            this.hoveredTranslucentBuilding = null;
+            this.blueVisibilityDirty = true;
+        }
+
+        if (!mesh || mesh.metadata?.type !== "queue" || mesh.metadata?.visualCategory !== "blue") {
+            return;
+        }
+
+        mesh.material = mesh.metadata?.hoverMaterial ?? mesh.material;
+        mesh.visibility = 1;
+        this.hoveredTranslucentBuilding = mesh;
+        this.blueVisibilityDirty = true;
+    }
+
+    private syncBlueBuildingVisibility(): void {
+        const isCloseView = this.lodManager.currentTier === "CLOSE";
+
+        for (const entry of this.buildingManager.buildings.values()) {
+            const mesh = entry.mesh;
+            if (!mesh.isVisible || mesh.metadata?.type !== "queue") continue;
+
+            if (!isCloseView) {
+                mesh.visibility = 1;
+                continue;
+            }
+
+            if (mesh.metadata?.visualCategory === "blue") {
+                const isInspected = this.hoveredTranslucentBuilding === mesh || this.selectedMesh === mesh;
+                mesh.material = isInspected
+                    ? (mesh.metadata?.hoverMaterial ?? mesh.material)
+                    : (mesh.metadata?.baseMaterial ?? mesh.material);
+                mesh.visibility = isInspected ? 1 : (mesh.metadata?.baseVisibility ?? 0.35);
+            } else {
+                mesh.material = mesh.metadata?.baseMaterial ?? mesh.material;
+                mesh.visibility = 1;
+            }
+        }
+
+        this.lastBlueSyncTier = this.lodManager.currentTier;
+        this.blueVisibilityDirty = false;
+    }
+
+    private markInteraction(): void {
+        this.lastInteractionAt = performance.now();
+    }
+
+    private isIdle(): boolean {
+        return performance.now() - this.lastInteractionAt > 2500;
     }
 
     private zoomToNearest(type: "district" | "city" | "world"): void {
@@ -356,10 +477,14 @@ export class App {
     }
 
     public start(): void {
-        let frameCount = 0;
         this.engine.runRenderLoop(() => {
+            this.renderFrameCount++;
             // Per-frame LOD -- cheaply toggle visibility based on zoom level
             const cameraStateChanged = this.lodManager.update(this.buildingManager.buildings, this.buildingManager.districts);
+            if (cameraStateChanged) {
+                this.markInteraction();
+                this.blueVisibilityDirty = true;
+            }
 
             // Animate traffic smoothly synchronized cleanly to the renderer delta loop
             const latestLayouts = (this as any).latestCityLayouts;
@@ -369,13 +494,26 @@ export class App {
                 if (latestHighways && cameraStateChanged) {
                     this.trafficManager.syncPool(this.buildingManager.districts, this.lodManager.currentTier, latestLayouts, latestHighways);
                 }
-                this.trafficManager.tick(this.engine.getDeltaTime());
+                const idle = this.isIdle();
+                const shouldTickTraffic = !idle || (this.renderFrameCount % 3 === 0);
+                if (shouldTickTraffic) {
+                    const idleDeltaMultiplier = idle ? 3 : 1;
+                    this.trafficManager.tick(this.engine.getDeltaTime() * idleDeltaMultiplier);
+                }
+            }
+
+            const shouldSyncBlueVisibility =
+                this.blueVisibilityDirty ||
+                this.lastBlueSyncTier !== this.lodManager.currentTier ||
+                !!this.hoveredTranslucentBuilding ||
+                (this.selectedMesh?.metadata?.visualCategory === "blue");
+            if (shouldSyncBlueVisibility) {
+                this.syncBlueBuildingVisibility();
             }
 
             this.scene.render();
             
-            frameCount++;
-            if (frameCount === 60) {
+            if (this.renderFrameCount === 60) {
                 // Log diagnostics after 1 second of rendering
                 console.log("--- RENDER DIAGNOSTICS ---");
                 console.log("Canvas Size:", this.canvas.width, "x", this.canvas.height);

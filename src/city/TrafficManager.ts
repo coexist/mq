@@ -25,6 +25,10 @@ interface ConnectorCarData {
     lateralOffset: Vector3;
     progress: number;
     speed: number;
+    tempPosition: Vector3;
+    tempXAxis: Vector3;
+    tempYAxis: Vector3;
+    tempZAxis: Vector3;
 }
 
 export class TrafficManager {
@@ -33,6 +37,11 @@ export class TrafficManager {
     private baseMeshes: Mesh[] = [];
     private activeDistricts: Set<string> = new Set();
     private activeConnectorRoads: Set<string> = new Set();
+    private readonly tempSpawnStart = Vector3.Zero();
+    private readonly tempSpawnEnd = Vector3.Zero();
+    private readonly tempSpawnDirection = Vector3.Zero();
+    private readonly tempSpawnPerpendicular = Vector3.Zero();
+    private readonly tempSpawnLaneVector = Vector3.Zero();
 
     constructor(private scene: Scene) {
         this.createBaseMeshes();
@@ -68,7 +77,11 @@ export class TrafficManager {
                 to: Vector3.Zero(),
                 lateralOffset: Vector3.Zero(),
                 progress: 0,
-                speed: 0
+                speed: 0,
+                tempPosition: Vector3.Zero(),
+                tempXAxis: Vector3.Zero(),
+                tempYAxis: Vector3.Zero(),
+                tempZAxis: Vector3.Zero()
             });
         }
     }
@@ -212,12 +225,17 @@ export class TrafficManager {
             if (!endpoints || endpoints.length < 12) return;
 
             const inwardOffset = 6;
-            const start = endpoints.from.add(endpoints.direction.scale(inwardOffset));
-            const end = endpoints.to.subtract(endpoints.direction.scale(inwardOffset));
-            const laneVector = end.subtract(start);
-            if (laneVector.length() < 10) return;
+            endpoints.direction.scaleToRef(inwardOffset, this.tempSpawnDirection);
+            const start = this.tempSpawnStart;
+            endpoints.from.addToRef(this.tempSpawnDirection, start);
 
-            const perpendicular = new Vector3(-endpoints.direction.z, 0, endpoints.direction.x);
+            const end = this.tempSpawnEnd;
+            endpoints.to.subtractToRef(this.tempSpawnDirection, end);
+
+            end.subtractToRef(start, this.tempSpawnLaneVector);
+            if (this.tempSpawnLaneVector.length() < 10) return;
+
+            this.tempSpawnPerpendicular.set(-endpoints.direction.z, 0, endpoints.direction.x);
             const roadHeightOffset = 0.72;
             let spawned = 0;
 
@@ -229,14 +247,21 @@ export class TrafficManager {
                 car.active = true;
                 car.mesh.isVisible = true;
                 car.roadId = hw.channelId;
-                car.from = direction > 0 ? start.clone() : end.clone();
-                car.to = direction > 0 ? end.clone() : start.clone();
-                car.lateralOffset = perpendicular.scale(direction > 0 ? -2.5 : 2.5);
+                if (direction > 0) {
+                    car.from.copyFrom(start);
+                    car.to.copyFrom(end);
+                } else {
+                    car.from.copyFrom(end);
+                    car.to.copyFrom(start);
+                }
+                car.lateralOffset.copyFrom(this.tempSpawnPerpendicular);
+                car.lateralOffset.scaleInPlace(direction > 0 ? -2.5 : 2.5);
                 car.progress = Math.random();
                 car.speed = 0.08 + (Math.random() * 0.08);
 
-                const pos = Vector3.Lerp(car.from, car.to, car.progress).add(car.lateralOffset);
-                car.mesh.position.set(pos.x, pos.y + roadHeightOffset, pos.z);
+                Vector3.LerpToRef(car.from, car.to, car.progress, car.tempPosition);
+                car.tempPosition.addInPlace(car.lateralOffset);
+                car.mesh.position.set(car.tempPosition.x, car.tempPosition.y + roadHeightOffset, car.tempPosition.z);
                 this.applyConnectorOrientation(car);
 
                 spawned++;
@@ -275,26 +300,28 @@ export class TrafficManager {
             car.progress += car.speed * timeFactor;
             if (car.progress > 1) car.progress -= 1;
 
-            const pos = Vector3.Lerp(car.from, car.to, car.progress).add(car.lateralOffset);
-            car.mesh.position.set(pos.x, pos.y + 0.72, pos.z);
+            Vector3.LerpToRef(car.from, car.to, car.progress, car.tempPosition);
+            car.tempPosition.addInPlace(car.lateralOffset);
+            car.mesh.position.set(car.tempPosition.x, car.tempPosition.y + 0.72, car.tempPosition.z);
             this.applyConnectorOrientation(car);
         });
     }
 
     private applyConnectorOrientation(car: ConnectorCarData): void {
-        const xAxis = car.to.subtract(car.from);
-        if (xAxis.lengthSquared() < 0.0001) return;
-        xAxis.normalize();
+        car.to.subtractToRef(car.from, car.tempXAxis);
+        if (car.tempXAxis.lengthSquared() < 0.0001) return;
+        car.tempXAxis.normalize();
 
         let referenceUp = Vector3.UpReadOnly;
-        let zAxis = Vector3.Cross(xAxis, referenceUp);
-        if (zAxis.lengthSquared() < 0.0001) {
+        Vector3.CrossToRef(car.tempXAxis, referenceUp, car.tempZAxis);
+        if (car.tempZAxis.lengthSquared() < 0.0001) {
             referenceUp = Vector3.Forward();
-            zAxis = Vector3.Cross(xAxis, referenceUp);
+            Vector3.CrossToRef(car.tempXAxis, referenceUp, car.tempZAxis);
         }
 
-        zAxis.normalize();
-        const yAxis = Vector3.Cross(zAxis, xAxis).normalize();
+        car.tempZAxis.normalize();
+        Vector3.CrossToRef(car.tempZAxis, car.tempXAxis, car.tempYAxis);
+        car.tempYAxis.normalize();
 
         if (!car.mesh.rotationQuaternion) {
             car.mesh.rotationQuaternion = new Quaternion();
@@ -302,7 +329,7 @@ export class TrafficManager {
 
         // Cars are modeled with their long axis along local +X, so build a full
         // orthonormal basis with road tangent as the X axis.
-        Quaternion.RotationQuaternionFromAxisToRef(xAxis, yAxis, zAxis, car.mesh.rotationQuaternion);
+        Quaternion.RotationQuaternionFromAxisToRef(car.tempXAxis, car.tempYAxis, car.tempZAxis, car.mesh.rotationQuaternion);
         car.mesh.rotation.set(0, 0, 0);
     }
 }
