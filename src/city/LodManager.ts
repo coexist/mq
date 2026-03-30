@@ -49,10 +49,10 @@ export class LodManager {
 
     private buildLodMaterials(): void {
         const defs: Array<{ key: string; color: Color3; emissive: Color3 }> = [
-            { key: "blue",   color: new Color3(0.08, 0.22, 0.58), emissive: new Color3(0.18, 0.42, 0.95) },
-            { key: "yellow", color: new Color3(0.6, 0.48, 0.08), emissive: new Color3(1.0, 0.9, 0.28) },
-            { key: "orange", color: new Color3(0.62, 0.28, 0.04), emissive: new Color3(1.0, 0.52, 0.12) },
-            { key: "red",    color: new Color3(0.55, 0.08, 0.08), emissive: new Color3(1.0, 0.18, 0.14) },
+            { key: "blue",   color: new Color3(0.2, 0.6, 1.0), emissive: new Color3(0.2, 0.6, 1.0) },
+            { key: "yellow", color: new Color3(1.0, 0.88, 0.24), emissive: new Color3(1.0, 0.88, 0.24) },
+            { key: "orange", color: new Color3(1.0, 0.5, 0.08), emissive: new Color3(1.0, 0.5, 0.08) },
+            { key: "red",    color: new Color3(1.0, 0.16, 0.1), emissive: new Color3(1.0, 0.16, 0.1) },
         ];
         for (const def of defs) {
             const mat = new StandardMaterial(`lod_${def.key}`, this.scene);

@@ -8,9 +8,19 @@ export function layoutClusterCity(cluster: Cluster, cityCenter: Vector3, worldSi
     const qms = cluster.queueManagers;
     const numQms = qms.length;
 
-    // City size depends on number of districts (queue managers)
-    // We can place them in a smaller circle or grid around the city center
-    const cityRadius = 50;
+    // Evaluate the physical footprint of the largest Queue Manager district upfront
+    let maxDistrictDim = 0;
+    qms.forEach((qm) => {
+        const columns = Math.ceil(Math.sqrt(qm.queues.length));
+        const totalRows = Math.ceil(qm.queues.length / columns) || 1;
+        const dim = Math.max((columns * 6) + 4, (totalRows * 6) + 4); // 6 is the dense building spacing
+        if (dim > maxDistrictDim) maxDistrictDim = dim;
+    });
+
+    // Add exactly 80 units of concrete "street width" between districts
+    const streetWidth = 80;
+    const requiredCircumference = numQms > 1 ? (numQms * (maxDistrictDim + streetWidth)) : 0;
+    const cityRadius = Math.max(90, requiredCircumference / (2 * Math.PI));
 
     qms.forEach((qm, index) => {
         let angle = 0;
@@ -31,6 +41,8 @@ export function layoutClusterCity(cluster: Cluster, cityCenter: Vector3, worldSi
         districts.push({
             qmName: qm.name,
             center: layoutResult.center,
+            cpuUsagePercent: layoutResult.cpuUsagePercent,
+            memoryUsagePercent: layoutResult.memoryUsagePercent,
             dimensions: layoutResult.dimensions,
             buildings: layoutResult.buildings
         });

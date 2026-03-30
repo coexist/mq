@@ -140,17 +140,19 @@ export class App {
         this.scene.onPointerObservable.add((pointerInfo) => {
             if (pointerInfo.type === PointerEventTypes.POINTERDOUBLETAP) {
                 const hit = pointerInfo.pickInfo;
-                if (hit && hit.pickedMesh && hit.pickedMesh.metadata) {
-                    const meta = hit.pickedMesh.metadata;
-                    if (meta.type === "queue") {
-                        this.highlightMesh(hit.pickedMesh as Mesh);
-                        this.animateQueueFlyover(hit.pickedMesh.position.clone(), 100);
-                    } else if (meta.type === "district") {
-                        this.animateCamera(hit.pickedMesh.position.clone(), 180);
-                    } else if (meta.type === "cluster") {
-                        this.animateCamera(hit.pickedMesh.position.clone(), 400);
-                    }
+                if (!hit?.hit || !hit.pickedPoint) {
+                    return;
                 }
+
+                if (hit.pickedMesh?.metadata?.type === "queue") {
+                    this.highlightMesh(hit.pickedMesh as Mesh);
+                    this.animateQueueFlyover(hit.pickedMesh.position.clone(), 100);
+                    return;
+                }
+
+                const cam = this.scene.activeCamera as ArcRotateCamera;
+                const focusRadius = cam?.radius ?? 200;
+                this.animateCamera(hit.pickedPoint.clone(), focusRadius);
             }
         });
 

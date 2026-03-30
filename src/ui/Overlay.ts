@@ -22,6 +22,12 @@ export class Overlay {
                     <h3 style="margin: 0; color: #4af; text-transform: uppercase; transition: color 0.4s;" id="panel-title">MQ Topology Stream</h3>
                     <button id="theme-btn" title="Switch Theme" style="background: rgba(255,255,255,0.08); border: 1px solid #334; color: #ccc; border-radius: 20px; padding: 4px 12px; font-size: 12px; cursor: pointer; transition: all 0.3s; font-family: monospace;">🌙 Night</button>
                 </div>
+                <!-- Navigation Toolbar container -->
+                <div style="background: rgba(0,0,0,0.4); padding: 8px; border-radius: 4px; margin-bottom: 12px; display: flex; gap: 6px;">
+                    <button id="btn-zoom-qm" style="flex:1; background: rgba(255,255,255,0.08); border: 1px solid #334; color: #4af; border-radius: 4px; padding: 6px; font-size: 11px; cursor: pointer; transition: background 0.2s;">Near QM</button>
+                    <button id="btn-zoom-cluster" style="flex:1; background: rgba(255,255,255,0.08); border: 1px solid #334; color: #4af; border-radius: 4px; padding: 6px; font-size: 11px; cursor: pointer; transition: background 0.2s;">Near Cluster</button>
+                    <button id="btn-zoom-out" style="flex:1; background: rgba(255,255,255,0.08); border: 1px solid #334; color: #ccc; border-radius: 4px; padding: 6px; font-size: 11px; cursor: pointer; transition: background 0.2s;">Orbit All</button>
+                </div>
                 <div id="status-time" style="color: #aaa; margin-bottom: 5px;">Last update: -</div>
                 <div id="camera-zoom" style="color: #aaa; margin-bottom: 15px;">Zoom: -</div>
                 
@@ -32,13 +38,20 @@ export class Overlay {
                         <div>District: <span style="color:#aaa;">Queue Mgr</span></div>
                         <div>Building: <span style="color:#aaa;">Queue</span></div>
                         <div>Height: <span style="color:#aaa;">Capacity</span></div>
-                        <div>Glow: <span style="color:#aaa;">Depth</span></div>
+                        <div>Lit Floors: <span style="color:#aaa;">Depth</span></div>
                     </div>
                     <div style="margin-top: 8px; font-size: 11px;">
-                        Color by Age: 
-                        <span style="color: #4af;">&lt;5m</span> | 
-                        <span style="color: #fa0;">5m-30m</span> | 
-                        <span style="color: #f44;">&gt;30m</span>
+                        Queue Color by Message Age:
+                        <span style="color: #4af;">&lt;10s</span> |
+                        <span style="color: #ffdf3d;">10s-30s</span> |
+                        <span style="color: #ff8014;">30s-60s</span> |
+                        <span style="color: #ff2a1a;">&gt;60s</span>
+                    </div>
+                    <div style="margin-top: 8px; font-size: 11px; color: #bbb;">
+                        Same color meaning in zoomed-in and zoomed-out views. Fire appears above queues older than 120s.
+                    </div>
+                    <div style="margin-top: 8px; font-size: 11px; color: #bbb;">
+                        QM CPU: concrete slab color. QM Memory: slab border color.
                     </div>
                     <div style="margin-top: 8px; font-size: 11px;">
                         Channels: 
@@ -71,6 +84,23 @@ export class Overlay {
         if (btn)    btn.style.color           = theme.uiAccent;
         if (legendTitle) legendTitle.style.color = theme.uiAccent;
         if (divider) divider.style.borderTopColor = theme.uiAccent + "44";
+
+        ["btn-zoom-qm", "btn-zoom-cluster", "btn-zoom-out"].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.style.borderColor = theme.uiAccent + "55";
+                if (id !== "btn-zoom-out") el.style.color = theme.uiAccent;
+            }
+        });
+    }
+
+    public setNavCallbacks(onZoomQM: () => void, onZoomCluster: () => void, onZoomOut: () => void): void {
+        const btnQm = document.getElementById("btn-zoom-qm");
+        const btnCl = document.getElementById("btn-zoom-cluster");
+        const btnOut = document.getElementById("btn-zoom-out");
+        if (btnQm) btnQm.onclick = onZoomQM;
+        if (btnCl) btnCl.onclick = onZoomCluster;
+        if (btnOut) btnOut.onclick = onZoomOut;
     }
 
     public updateTimestamp(timeStr: string): void {

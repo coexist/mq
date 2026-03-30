@@ -1,6 +1,16 @@
 import { Scene, Mesh, MeshBuilder, PBRMaterial, Color3, Vector3, DynamicTexture, StandardMaterial, PointLight } from "@babylonjs/core";
 import { BuildingLayoutData } from "../data/LayoutTypes";
 
+interface FireEffectState {
+    targetMesh: Mesh;
+    rootMesh: Mesh;
+    flameMeshes: Mesh[];
+    coreMeshes: Mesh[];
+    glowMesh: Mesh | null;
+    smokeMeshes: Mesh[];
+    light: PointLight;
+}
+
 export class BuildingFactory {
     // Shared PBR material configuration cache
     private materials = new Map<string, PBRMaterial>();
@@ -9,8 +19,9 @@ export class BuildingFactory {
     private fireCoreMaterial: StandardMaterial | null = null;
     private fireGlowMaterial: StandardMaterial | null = null;
     private smokeMaterial: StandardMaterial | null = null;
-    private activeFireTargets = new Map<string, Mesh>();
-    private activeFireLights = new Map<string, PointLight>();
+    private activeFireEffects = new Map<string, FireEffectState>();
+    private lastFireTickAt = 0;
+    private readonly FIRE_TICK_INTERVAL_MS = 50;
 
     constructor(private scene: Scene) {
         this.scene.onBeforeRenderObservable.add(() => this.tickWarningFires());
@@ -82,12 +93,12 @@ export class BuildingFactory {
         }
 
         for (const [name, mesh] of nextTargets.entries()) {
-            if (!this.activeFireTargets.has(name)) {
+            if (!this.activeFireEffects.has(name)) {
                 this.attachWarningFire(mesh);
             }
         }
 
-        for (const [name] of this.activeFireTargets.entries()) {
+        for (const [name] of this.activeFireEffects.entries()) {
             if (!nextTargets.has(name)) {
                 this.clearWarningFire(name);
             }
@@ -177,7 +188,9 @@ export class BuildingFactory {
         const litInsetAlpha = statusKey === "blue" && !brightBlueBase ? 0.55 : 0.95;
 
         for (let r = 0; r < rows; r++) {
-            const isActiveRow = r >= rows - activeRows;
+            // Texture rows map bottom-up on the building facade, so light the
+            // lowest rows first to make queue depth read from the ground upward.
+            const isActiveRow = r < activeRows;
             for (let c = 0; c < cols; c++) {
                 if (Math.random() <= 0.06) continue;
 
@@ -309,71 +322,76 @@ export class BuildingFactory {
         light.intensity = 4.2;
         light.range = 22;
 
-        this.activeFireTargets.set(mesh.name, mesh);
-        this.activeFireLights.set(mesh.name, light);
+        this.activeFireEffects.set(mesh.name, {
+            targetMesh: mesh,
+            rootMesh: fireRoot,
+            flameMeshes: fireRoot.getChildren(undefined, false).filter((child) => child.metadata?.type === "firePlane") as Mesh[],
+            coreMeshes: fireRoot.getChildren(undefined, false)
+                .flatMap((child) => child.getChildren(undefined, false))
+                .filter((child) => child.metadata?.type === "fireCore") as Mesh[],
+            glowMesh: fireRoot.getChildren(undefined, false).find((child) => child.metadata?.type === "fireGlow") as Mesh | null,
+            smokeMeshes: fireRoot.getChildren(undefined, false).filter((child) => child.metadata?.type === "smokePlane") as Mesh[],
+            light
+        });
     }
 
     private tickWarningFires(): void {
-        if (this.activeFireTargets.size === 0) return;
+        if (this.activeFireEffects.size === 0) return;
 
-        const time = performance.now() * 0.004;
-        for (const [name, targetMesh] of this.activeFireTargets.entries()) {
-            const fireRoot = targetMesh.getChildren(undefined, false)
-                .find((child) => child.name.endsWith("_fire_root"));
-            if (!fireRoot) continue;
+        const now = performance.now();
+        if ((now - this.lastFireTickAt) < this.FIRE_TICK_INTERVAL_MS) {
+            return;
+        }
+        this.lastFireTickAt = now;
 
-            const rootMesh = fireRoot as Mesh;
-            rootMesh.position.x = Math.sin(time * 0.9 + targetMesh.uniqueId) * 0.12;
-            rootMesh.position.z = Math.cos(time * 0.7 + targetMesh.uniqueId) * 0.12;
-
-            for (const childNode of rootMesh.getChildren(undefined, false)) {
-                const child = childNode as Mesh;
-                if (child.metadata?.type === "firePlane") {
-                    const phase = child.metadata.phase ?? 0;
-                    const wobble = child.metadata.wobble ?? 0.16;
-                    const lift = 1 + (Math.sin(time * 2.7 + phase) * 0.12);
-                    child.scaling.y = (child.metadata.baseScaleY ?? 1) * (0.86 + (lift * 0.22));
-                    child.scaling.x = (child.metadata.baseScaleX ?? 1) * (0.94 + (Math.cos(time * 3.5 + phase) * wobble));
-                    child.position.y = (child.metadata.baseHeight ?? 0) + (Math.sin(time * 3.2 + phase) * 0.16);
-                } else if (child.metadata?.type === "fireCore") {
-                    const phase = child.metadata.phase ?? 0;
-                    child.scaling.y = 0.88 + (Math.sin(time * 4.4 + phase) * 0.12);
-                    child.scaling.x = 0.9 + (Math.cos(time * 5.0 + phase) * 0.08);
-                } else if (child.metadata?.type === "fireGlow") {
-                    const pulse = 0.92 + (Math.sin(time * 4.1) * 0.06);
-                    child.scaling.x = pulse;
-                    child.scaling.y = pulse;
-                } else if (child.metadata?.type === "smokePlane") {
-                    const phase = child.metadata.phase ?? 0;
-                    child.scaling.setAll(0.96 + (Math.sin(time * 0.6 + phase) * 0.08));
-                    child.position.y = child.metadata.baseY + (Math.sin(time * 0.8 + phase) * 0.28);
-                    child.position.x = (child.metadata.driftX ?? 0) + (Math.sin(time * 0.55 + phase) * 0.16);
-                    child.rotation.y += 0.0018;
-                }
+        const time = now * 0.004;
+        for (const effect of this.activeFireEffects.values()) {
+            if (!effect.targetMesh.isVisible) {
+                continue;
             }
 
-            const light = this.activeFireLights.get(name);
-            if (light) {
-                light.intensity = 4.1 + (Math.sin(time * 5.2 + targetMesh.uniqueId) * 0.75) + (Math.sin(time * 9.1 + targetMesh.uniqueId) * 0.35);
+            effect.rootMesh.position.x = Math.sin(time * 0.9 + effect.targetMesh.uniqueId) * 0.12;
+            effect.rootMesh.position.z = Math.cos(time * 0.7 + effect.targetMesh.uniqueId) * 0.12;
+
+            for (const child of effect.flameMeshes) {
+                const phase = child.metadata?.phase ?? 0;
+                const wobble = child.metadata?.wobble ?? 0.16;
+                const lift = 1 + (Math.sin(time * 2.7 + phase) * 0.12);
+                child.scaling.y = (child.metadata?.baseScaleY ?? 1) * (0.86 + (lift * 0.22));
+                child.scaling.x = (child.metadata?.baseScaleX ?? 1) * (0.94 + (Math.cos(time * 3.5 + phase) * wobble));
+                child.position.y = (child.metadata?.baseHeight ?? 0) + (Math.sin(time * 3.2 + phase) * 0.16);
             }
+
+            for (const child of effect.coreMeshes) {
+                const phase = child.metadata?.phase ?? 0;
+                child.scaling.y = 0.88 + (Math.sin(time * 4.4 + phase) * 0.12);
+                child.scaling.x = 0.9 + (Math.cos(time * 5.0 + phase) * 0.08);
+            }
+
+            if (effect.glowMesh) {
+                const pulse = 0.92 + (Math.sin(time * 4.1) * 0.06);
+                effect.glowMesh.scaling.x = pulse;
+                effect.glowMesh.scaling.y = pulse;
+            }
+
+            for (const child of effect.smokeMeshes) {
+                const phase = child.metadata?.phase ?? 0;
+                child.scaling.setAll(0.96 + (Math.sin(time * 0.6 + phase) * 0.08));
+                child.position.y = (child.metadata?.baseY ?? 0) + (Math.sin(time * 0.8 + phase) * 0.28);
+                child.position.x = (child.metadata?.driftX ?? 0) + (Math.sin(time * 0.55 + phase) * 0.16);
+                child.rotation.y += 0.0018;
+            }
+
+            effect.light.intensity = 4.1 + (Math.sin(time * 5.2 + effect.targetMesh.uniqueId) * 0.75) + (Math.sin(time * 9.1 + effect.targetMesh.uniqueId) * 0.35);
         }
     }
 
     private clearWarningFire(meshName: string): void {
-        const light = this.activeFireLights.get(meshName);
-        if (light) {
-            light.dispose();
-            this.activeFireLights.delete(meshName);
-        }
-
-        const targetMesh = this.activeFireTargets.get(meshName);
-        if (targetMesh) {
-            for (const child of targetMesh.getChildren(undefined, false)) {
-                if (child.name.includes("_fire_")) {
-                    child.dispose();
-                }
-            }
-            this.activeFireTargets.delete(meshName);
+        const effect = this.activeFireEffects.get(meshName);
+        if (effect) {
+            effect.light.dispose();
+            effect.rootMesh.dispose(false, false);
+            this.activeFireEffects.delete(meshName);
         }
     }
 

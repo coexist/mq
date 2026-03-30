@@ -14,6 +14,16 @@ export function setupMapCamera(scene: Scene, canvas: HTMLCanvasElement): ArcRota
 
     // Attach controls
     camera.attachControl(canvas, true);
+    const pointerInput = camera.inputs.attached.pointers as {
+        buttons?: number[];
+        angularSensibilityX?: number;
+        angularSensibilityY?: number;
+    } | undefined;
+    if (pointerInput) {
+        // Disable Babylon's built-in mouse dragging so we can map left-drag
+        // to pan and Ctrl+left-drag to rotate explicitly.
+        pointerInput.buttons = [];
+    }
 
     // Drastically improve z-buffer precision at distance by discarding microscopic near-clipping
     camera.minZ = 10.0;
@@ -29,9 +39,111 @@ export function setupMapCamera(scene: Scene, canvas: HTMLCanvasElement): ArcRota
     // Interpolate cinematic target shifting directly onto hovered raycast meshes continuously while zooming
     camera.zoomToMouseLocation = true;
 
+    const angularSensibilityX = pointerInput?.angularSensibilityX ?? 1000;
+    const angularSensibilityY = pointerInput?.angularSensibilityY ?? 1000;
+    let activePointerId: number | null = null;
+    let lastPointerX = 0;
+    let lastPointerY = 0;
+    let dragMode: "pan" | "rotate" | null = null;
+
+    const endDrag = () => {
+        activePointerId = null;
+        dragMode = null;
+    };
+
+    canvas.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0) {
+            return;
+        }
+
+        activePointerId = event.pointerId;
+        lastPointerX = event.clientX;
+        lastPointerY = event.clientY;
+        dragMode = event.ctrlKey ? "rotate" : "pan";
+        canvas.setPointerCapture(event.pointerId);
+        event.preventDefault();
+    });
+
+    canvas.addEventListener("pointermove", (event) => {
+        if (activePointerId !== event.pointerId || !dragMode) {
+            return;
+        }
+
+        const offsetX = event.clientX - lastPointerX;
+        const offsetY = event.clientY - lastPointerY;
+        lastPointerX = event.clientX;
+        lastPointerY = event.clientY;
+        dragMode = event.ctrlKey ? "rotate" : "pan";
+
+        if (dragMode === "pan") {
+            camera.inertialPanningX += -offsetX / Math.max(camera.panningSensibility, 1);
+            camera.inertialPanningY += offsetY / Math.max(camera.panningSensibility, 1);
+        } else {
+            camera.inertialAlphaOffset -= offsetX / angularSensibilityX;
+            camera.inertialBetaOffset -= offsetY / angularSensibilityY;
+        }
+
+        event.preventDefault();
+    });
+
+    canvas.addEventListener("pointerup", (event) => {
+        if (activePointerId !== event.pointerId) {
+            return;
+        }
+
+        if (canvas.hasPointerCapture(event.pointerId)) {
+            canvas.releasePointerCapture(event.pointerId);
+        }
+        endDrag();
+    });
+
+    canvas.addEventListener("pointercancel", (event) => {
+        if (activePointerId !== event.pointerId) {
+            return;
+        }
+
+        if (canvas.hasPointerCapture(event.pointerId)) {
+            canvas.releasePointerCapture(event.pointerId);
+        }
+        endDrag();
+    });
+
+    window.addEventListener("blur", endDrag);
+
     scene.onBeforeRenderObservable.add(() => {
         const currentRadius = Math.max(camera.radius, 1);
         camera.panningSensibility = 15000 / currentRadius;
+
+        const orbiting =
+            Math.abs(camera.inertialAlphaOffset) > 0.0001 ||
+            Math.abs(camera.inertialBetaOffset) > 0.0001;
+
+        if (orbiting) {
+            const centerX = scene.getEngine().getRenderWidth() * 0.5;
+            const centerY = scene.getEngine().getRenderHeight() * 0.5;
+            const pick = scene.pick(
+                centerX,
+                centerY,
+                (mesh) => mesh.isPickable && mesh.isVisible
+            );
+
+            let nextTarget: Vector3 | null = null;
+            if (pick?.hit && pick.pickedPoint) {
+                nextTarget = pick.pickedPoint;
+            } else {
+                const ray = scene.createPickingRay(centerX, centerY, null, camera);
+                if (Math.abs(ray.direction.y) > 0.0001) {
+                    const distanceToGround = -ray.origin.y / ray.direction.y;
+                    if (distanceToGround > 0) {
+                        nextTarget = ray.origin.add(ray.direction.scale(distanceToGround));
+                    }
+                }
+            }
+
+            if (nextTarget) {
+                camera.target = Vector3.Lerp(camera.target, nextTarget, 0.18);
+            }
+        }
 
         // Keep the camera eye above the ground plane even if the target gets
         // panned downward toward or below y=0.

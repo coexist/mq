@@ -1,6 +1,7 @@
 import { Engine, Scene, Color4, DirectionalLight, Vector3, HemisphericLight, DefaultRenderingPipeline, Color3 } from "@babylonjs/core";
 import { setupMapCamera } from "../camera/MapCameraController";
 import { createOcean } from "../ocean/OceanRenderer";
+import { createCloudLayer } from "../sky/CloudRenderer";
 
 export function createMainScene(engine: Engine, canvas: HTMLCanvasElement): Scene {
     const scene = new Scene(engine);
@@ -23,16 +24,17 @@ export function createMainScene(engine: Engine, canvas: HTMLCanvasElement): Scen
     
     // Setup Post Processing (Bloom)
     const pipeline = new DefaultRenderingPipeline("defaultPipeline", true, scene, [camera]);
-    pipeline.samples = 4; // MSAA
+    pipeline.samples = 1;
     pipeline.fxaaEnabled = true;
 
     // Enable Bloom for emissive materials
     pipeline.bloomEnabled = true;
     pipeline.bloomThreshold = 0.6; // Only highly emissive things glow
-    pipeline.bloomWeight = 0.8;
+    pipeline.bloomWeight = 0.45;
 
     // Create ocean first
     createOcean(scene);
+    createCloudLayer(scene);
 
     // Terrain is generated dynamically in App.ts after layout is calculated
 

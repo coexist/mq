@@ -11,8 +11,13 @@ export class TopologyLoader {
 
     private counter = 0;
 
+    private clamp(value: number, min: number, max: number): number {
+        return Math.max(min, Math.min(max, value));
+    }
+
     public getMockData(): TopologyData {
         this.counter++;
+        const telemetryTick = Math.floor(this.counter / 4);
         
         const clusters: any[] = [];
         const channels: any[] = [];
@@ -31,6 +36,9 @@ export class TopologyLoader {
             for (let q = 0; q < numQms; q++) {
                 const qmName = `QM${c}${q}`;
                 const queues = [];
+                let totalDepth = 0;
+                let totalCapacity = 0;
+                let hottestAge = 0;
                 
                 // ~200 to 230 queues per QM
                 const numQueues = 200 + ((c + q) % 30);
@@ -56,7 +64,7 @@ export class TopologyLoader {
                     // and only a tiny hotspot population carries meaningful backlog.
                     const cycleSpeed = 0.05 + ((i % 5) * 0.02);
                     const phase = i * 1.5;
-                    const wave = (Math.sin(this.counter * cycleSpeed + phase) + 1) / 2;
+                    const wave = (Math.sin(telemetryTick * cycleSpeed + phase) + 1) / 2;
 
                     let depth = 0;
                     let age = 0;
@@ -95,10 +103,30 @@ export class TopologyLoader {
                         depth,
                         oldestMessageAgeSeconds: age
                     });
+
+                    totalDepth += depth;
+                    totalCapacity += capacity;
+                    hottestAge = Math.max(hottestAge, age);
                 }
+
+                const backlogRatio = totalDepth / Math.max(1, totalCapacity);
+                const cpuWave = (Math.sin((telemetryTick * 0.22) + (c * 1.1) + (q * 1.6)) + 1) / 2;
+                const memoryWave = (Math.cos((telemetryTick * 0.17) + (c * 0.8) + (q * 1.3)) + 1) / 2;
+                const cpuUsagePercent = this.clamp(
+                    Math.round(18 + (cpuWave * 36) + (backlogRatio * 95) + Math.min(18, hottestAge / 12)),
+                    8,
+                    99
+                );
+                const memoryUsagePercent = this.clamp(
+                    Math.round(24 + (memoryWave * 30) + (backlogRatio * 135) + Math.min(24, hottestAge / 8)),
+                    12,
+                    99
+                );
                 
                 qms.push({
                     name: qmName,
+                    cpuUsagePercent,
+                    memoryUsagePercent,
                     queues
                 });
             }
@@ -113,8 +141,8 @@ export class TopologyLoader {
         channels.push({
             fromCluster: "CLUSTER.PROD", fromQueueManager: "QM00",
             toCluster: "CLUSTER.PROD", toQueueManager: "QM01",
-            status: (this.counter % 30 > 25) ? "WARNING" : "RUNNING",
-            traffic: 0.8 + Math.sin(this.counter * 0.1) * 0.2
+            status: (telemetryTick % 30 > 25) ? "WARNING" : "RUNNING",
+            traffic: 0.8 + Math.sin(telemetryTick * 0.1) * 0.2
         });
         
         channels.push({
@@ -127,7 +155,7 @@ export class TopologyLoader {
         channels.push({
             fromCluster: "CLUSTER.QA", fromQueueManager: "QM11",
             toCluster: "CLUSTER.DEV", toQueueManager: "QM20",
-            status: (this.counter % 40 > 35) ? "ERROR" : "RUNNING",
+            status: (telemetryTick % 40 > 35) ? "ERROR" : "RUNNING",
             traffic: 0.1
         });
 
@@ -141,7 +169,7 @@ export class TopologyLoader {
         channels.push({
             fromCluster: "CLUSTER.PROD", fromQueueManager: "QM02",
             toCluster: "CLUSTER.UAT", toQueueManager: "QM30",
-            status: (this.counter % 20 > 15) ? "WARNING" : "RUNNING",
+            status: (telemetryTick % 20 > 15) ? "WARNING" : "RUNNING",
             traffic: 0.6
         });
 

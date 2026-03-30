@@ -18,6 +18,9 @@ export interface SceneTheme {
     oceanDiffuse: Color3;
     oceanEmissive: Color3;
     oceanAlpha: number;
+    cloudDiffuse: Color3;
+    cloudEmissive: Color3;
+    cloudAlpha: number;
     // Bloom
     bloomWeight: number;
     bloomThreshold: number;
@@ -39,6 +42,9 @@ export const THEMES: Record<ThemeName, SceneTheme> = {
         oceanDiffuse: new Color3(0.05, 0.15, 0.35),
         oceanEmissive: new Color3(0.01, 0.03, 0.08),
         oceanAlpha: 0.9,
+        cloudDiffuse: new Color3(0.8, 0.86, 0.96),
+        cloudEmissive: new Color3(0.2, 0.24, 0.32),
+        cloudAlpha: 0.78,
         bloomWeight: 0.8,
         bloomThreshold: 0.6,
         uiAccent: "#44aaff",
@@ -56,6 +62,9 @@ export const THEMES: Record<ThemeName, SceneTheme> = {
         oceanDiffuse: new Color3(0.1, 0.45, 0.7),
         oceanEmissive: new Color3(0.02, 0.08, 0.15),
         oceanAlpha: 0.92,
+        cloudDiffuse: new Color3(1.0, 1.0, 1.0),
+        cloudEmissive: new Color3(0.28, 0.3, 0.32),
+        cloudAlpha: 0.92,
         bloomWeight: 0.3,
         bloomThreshold: 0.85,
         uiAccent: "#0066cc",
@@ -73,6 +82,9 @@ export const THEMES: Record<ThemeName, SceneTheme> = {
         oceanDiffuse: new Color3(0.4, 0.65, 0.85),
         oceanEmissive: new Color3(0.05, 0.1, 0.15),
         oceanAlpha: 0.88,
+        cloudDiffuse: new Color3(1.0, 0.95, 0.98),
+        cloudEmissive: new Color3(0.35, 0.28, 0.34),
+        cloudAlpha: 0.86,
         bloomWeight: 0.5,
         bloomThreshold: 0.7,
         uiAccent: "#cc44aa",
@@ -118,6 +130,14 @@ export class ThemeManager {
             mat.diffuseColor  = theme.oceanDiffuse;
             mat.emissiveColor = theme.oceanEmissive;
             mat.alpha         = theme.oceanAlpha;
+        }
+
+        const cloudMat = this.scene.getMaterialByName("cloudMat");
+        if (cloudMat && (cloudMat as any).diffuseColor !== undefined) {
+            const mat = cloudMat as any;
+            mat.diffuseColor = theme.cloudDiffuse;
+            mat.emissiveColor = theme.cloudEmissive;
+            mat.alpha = theme.cloudAlpha;
         }
 
         // ── Bloom pipeline ────────────────────────────────────────────────────

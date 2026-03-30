@@ -7,6 +7,8 @@ export interface Queue {
 
 export interface QueueManager {
     name: string;
+    cpuUsagePercent: number;
+    memoryUsagePercent: number;
     queues: Queue[];
 }
 

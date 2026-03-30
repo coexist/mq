@@ -9,17 +9,31 @@ export function layoutDistrict(qm: QueueManager, absoluteDistrictPos: Vector3, w
     
     // We place queues (buildings) in a grid within the district
     const columns = Math.ceil(Math.sqrt(queues.length));
-    const spacing = 8; // Distance between buildings
+    const spacing = 6; // Narrow lanes (Distance between buildings)
 
     const totalRows = Math.ceil(queues.length / columns) || 1;
     const offsetRangeX = ((columns - 1) * spacing) / 2;
     const offsetRangeZ = ((totalRows - 1) * spacing) / 2;
 
-    // Sample terrain elevation at the exact center by passing worldSize
-    const elevation = getElevationAt(absoluteDistrictPos.x, absoluteDistrictPos.z, worldSize);
-    
-    // Set district center Y to the terrain surface
-    const districtCenter = new Vector3(absoluteDistrictPos.x, elevation, absoluteDistrictPos.z);
+    const districtWidth = (columns * spacing) + 4;
+    const districtDepth = (totalRows * spacing) + 4;
+
+    const halfW = districtWidth / 2;
+    const halfD = districtDepth / 2;
+
+    // Scan the entire footprint tightly to find the absolute highest terrain spike
+    let maxElevation = -9999;
+    const step = 5;
+    for (let dx = -halfW; dx <= halfW; dx += step) {
+        for (let dz = -halfD; dz <= halfD; dz += step) {
+            const e = getElevationAt(absoluteDistrictPos.x + dx, absoluteDistrictPos.z + dz, worldSize);
+            if (e > maxElevation) maxElevation = e;
+        }
+    }
+
+    // Give it a solid bump to definitively hover the block safely on top of the terrain spike
+    const maxTerrainBump = 6.0; 
+    const districtCenter = new Vector3(absoluteDistrictPos.x, maxElevation + maxTerrainBump, absoluteDistrictPos.z);
 
     // The district foundation block logic (to be rendered later) will be placed at this elevation
     // We lift the buildings slightly so they rest on top of the foundation block (e.g. height 1)
@@ -45,12 +59,11 @@ export function layoutDistrict(qm: QueueManager, absoluteDistrictPos: Vector3, w
         });
     });
 
-    const districtWidth = (columns * spacing) + 4;
-    const districtDepth = (totalRows * spacing) + 4;
-
     return {
         qmName: qm.name,
         center: districtCenter,
+        cpuUsagePercent: qm.cpuUsagePercent,
+        memoryUsagePercent: qm.memoryUsagePercent,
         dimensions: { width: districtWidth, height: foundationHeight, depth: districtDepth },
         buildings
     };

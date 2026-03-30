@@ -116,6 +116,29 @@ export class SearchCli {
         this.input.addEventListener("focus", () => {
             if (this.input.value) this.onInput();
         });
+
+        // Event delegation for dropdown interactions
+        this.dropdown.addEventListener("mousedown", (ev) => {
+            const target = (ev.target as HTMLElement).closest(".cli-item") as HTMLElement;
+            if (target) {
+                ev.preventDefault(); // prevent input blur
+                const idx = parseInt(target.dataset.index!);
+                if (idx >= 0 && idx < this.filtered.length) {
+                    this.select(this.filtered[idx]);
+                }
+            }
+        });
+
+        this.dropdown.addEventListener("mousemove", (ev) => {
+            const target = (ev.target as HTMLElement).closest(".cli-item") as HTMLElement;
+            if (target) {
+                const idx = parseInt(target.dataset.index!);
+                if (this.activeIndex !== idx) {
+                    this.activeIndex = idx;
+                    this.renderDropdown();
+                }
+            }
+        });
     }
 
     private onInput(): void {
@@ -175,24 +198,6 @@ export class SearchCli {
                 </div>
             `;
         }).join("");
-
-        // Click handlers
-        this.dropdown.querySelectorAll(".cli-item").forEach(el => {
-            el.addEventListener("mouseenter", () => {
-                this.activeIndex = parseInt((el as HTMLElement).dataset.index!);
-                this.renderDropdown();
-            });
-            el.addEventListener("mousedown", (ev) => {
-                // Prevent input from losing focus immediately so this click registers cleanly
-                ev.preventDefault(); 
-                
-                // Get the index from the clicked element
-                const idx = parseInt((el as HTMLElement).dataset.index!);
-                if (idx >= 0 && idx < this.filtered.length) {
-                    this.select(this.filtered[idx]);
-                }
-            });
-        });
 
         // Scroll active item into view
         if (this.activeIndex >= 0) {

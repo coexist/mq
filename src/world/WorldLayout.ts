@@ -13,45 +13,59 @@ export function layoutWorld(clusters: Cluster[]): WorldLayoutResult {
     const numClusters = clusters.length;
 
     // Radius from center of island to place cities — larger = more spread apart
-    let worldRadius = 400; 
+    // Reduced base radius to make land feel tighter for fewer clusters
+    let worldRadius = 300; 
     
     // Scale radius automatically if we have lots of clusters
-    if (numClusters > 5) {
-        worldRadius = 400 + (numClusters * 40);
+    if (numClusters > 4) {
+        worldRadius = 300 + (numClusters * 50);
     }
     
     let maxDistanceFound = 0;
 
+    // First pass: Rapidly calculate outer perimeter bounds based on footprint algorithms
+    clusters.forEach((cluster) => {
+        let distance = (numClusters > 1) ? worldRadius : 0;
+        
+        // Emulate ClusterCityLayout dimension sweep
+        let maxDistrictDim = 0;
+        cluster.queueManagers.forEach(qm => {
+            const columns = Math.ceil(Math.sqrt(qm.queues.length));
+            const totalRows = Math.ceil(qm.queues.length / columns) || 1;
+            const dim = Math.max((columns * 6) + 4, (totalRows * 6) + 4);
+            if (dim > maxDistrictDim) maxDistrictDim = dim;
+        });
+
+        const streetWidth = 80;
+        const requiredCircumference = cluster.queueManagers.length > 1 ? cluster.queueManagers.length * (maxDistrictDim + streetWidth) : 0;
+        const cityRadius = Math.max(90, requiredCircumference / (2 * Math.PI));
+
+        // The maximum radius this cluster will geometrically branch outwards
+        const outerEdge = distance + cityRadius + (maxDistrictDim / 2);
+        if (outerEdge > maxDistanceFound) maxDistanceFound = outerEdge;
+    });
+
+    // To ensure the terrain generator's coastline drop-off happens strictly outside our limits
+    const padding = 150;
+    const recommendedWorldSize = Math.ceil((maxDistanceFound + padding) / 0.36);
+
+    // Second pass: Actually place geometry perfectly bound to that physical world size 
     clusters.forEach((cluster, index) => {
-        // Distribute cities in a circle around the center of the world
-        // If there is only 1 city, place it at center
         let angle = 0;
         let distance = 0;
         
         if (numClusters > 1) {
             angle = (Math.PI * 2 / numClusters) * index;
-            distance = worldRadius; // Could vary distance based on index or terrain noise
+            distance = worldRadius; 
         }
         
         const x = Math.cos(angle) * distance;
         const z = Math.sin(angle) * distance;
-        // Y is elevation. We'll set it roughly, but buildings can raycast down to terrain later if needed,
-        // or just rely on the general flat nature of the terrain at this radius.
+        // Seed center Y, DistrictLayout overrides it independently during geometry instantiation
         const center = new Vector3(x, 10, z);
 
-        const districts = layoutClusterCity(cluster, center);
-
-        districts.forEach(d => {
-            const distOrigin = Vector3.Distance(new Vector3(0, 0, 0), d.center);
-            // Add the half-diagonal of the district footprint so we account for
-            // the outer edge of the building grid, not just the district center
-            const halfDiag = Math.sqrt(
-                (d.dimensions.width  * d.dimensions.width) +
-                (d.dimensions.depth  * d.dimensions.depth)
-            ) / 2;
-            const outerEdge = distOrigin + halfDiag;
-            if (outerEdge > maxDistanceFound) maxDistanceFound = outerEdge;
-        });
+        // Crucial: Pass the strictly determined worldSize downward so the noise sampling frequencies perfectly sync
+        const districts = layoutClusterCity(cluster, center, recommendedWorldSize);
 
         cities.push({
             clusterName: cluster.name,
@@ -59,9 +73,6 @@ export function layoutWorld(clusters: Cluster[]): WorldLayoutResult {
             districts
         });
     });
-
-    // The terrain size is a diameter (width/height), so we double the max radius and add generous padding (150 on all sides)
-    const recommendedWorldSize = (maxDistanceFound * 2) + 300;
 
     return { cities, recommendedWorldSize };
 }
