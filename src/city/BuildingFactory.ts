@@ -1,4 +1,4 @@
-import { Scene, Mesh, MeshBuilder, PBRMaterial, Color3, Vector3, DynamicTexture, StandardMaterial, PointLight } from "@babylonjs/core";
+import { Scene, Mesh, MeshBuilder, PBRMaterial, Color3, Vector3, DynamicTexture, StandardMaterial, PointLight, Texture, VertexBuffer } from "@babylonjs/core";
 import { BuildingLayoutData } from "../data/LayoutTypes";
 
 interface FireEffectState {
@@ -12,8 +12,10 @@ interface FireEffectState {
 }
 
 export class BuildingFactory {
+    private readonly WINDOW_TILE_DENSITY = 1.7;
     // Shared PBR material configuration cache
     private materials = new Map<string, PBRMaterial>();
+    private facadeTextures = new Map<string, DynamicTexture>();
     private trackedBuildings = new Set<Mesh>();
     private fireMaterial: StandardMaterial | null = null;
     private fireCoreMaterial: StandardMaterial | null = null;
@@ -57,7 +59,10 @@ export class BuildingFactory {
             capacity: data.capacity,
             depth: data.depth,
             age: data.age,
-            parentQm: data.parentQm
+            parentQm: data.parentQm,
+            footprintWidth: width,
+            footprintDepth: depthParam,
+            buildingHeight: height
         };
 
         this.applyDataVisuals(building, data);
@@ -74,7 +79,11 @@ export class BuildingFactory {
             capacity: data.capacity,
             depth: data.depth,
             age: data.age,
-            parentQm: data.parentQm
+            parentQm: data.parentQm,
+            footprintWidth: mesh.metadata?.footprintWidth,
+            footprintDepth: mesh.metadata?.footprintDepth,
+            buildingHeight: mesh.metadata?.buildingHeight,
+            activeOverlay: mesh.metadata?.activeOverlay
         };
         this.applyDataVisuals(mesh, data);
         this.trackedBuildings.add(mesh);
@@ -117,8 +126,9 @@ export class BuildingFactory {
 
     private applyDataVisuals(mesh: Mesh, data: BuildingLayoutData): void {
         const fillRatio = Math.min(1.0, data.depth / Math.max(1, data.capacity));
-        const rows = 32;
-        const activeRows = data.depth <= 0 ? 0 : Math.max(1, Math.round(fillRatio * rows));
+        const width = mesh.metadata?.footprintWidth ?? 3;
+        const depth = mesh.metadata?.footprintDepth ?? 3;
+        const height = mesh.metadata?.buildingHeight ?? 12;
 
         // Message age drives the color of lit floors.
         let color = new Color3(0.2, 0.6, 1.0);
@@ -134,92 +144,148 @@ export class BuildingFactory {
             statusKey = "yellow";
         }
 
-        const matKey = `bldg_pbr_${statusKey}_${activeRows}`;
-        const hoverMatKey = `bldg_pbr_${statusKey}_${activeRows}_hover`;
+        const idleMaterialKey = statusKey === "blue" ? "idle_dim" : "idle_bright";
+        const hoverMaterialKey = "idle_bright";
+        const activeMaterialKey = `active_${statusKey}`;
 
-        let material = this.materials.get(matKey);
-        let hoverMaterial = this.materials.get(hoverMatKey);
+        let material = this.materials.get(idleMaterialKey);
+        let hoverMaterial = this.materials.get(hoverMaterialKey);
+        let activeMaterial = this.materials.get(activeMaterialKey);
 
         if (!material) {
-            material = this.createBuildingMaterial(matKey, color, statusKey, activeRows, false);
-            this.materials.set(matKey, material);
+            material = this.createTiledBuildingMaterial(idleMaterialKey, null, statusKey === "blue" ? "dim" : "bright");
+            this.materials.set(idleMaterialKey, material);
         }
 
-        if (statusKey === "blue" && !hoverMaterial) {
-            hoverMaterial = this.createBuildingMaterial(hoverMatKey, color, statusKey, activeRows, true);
-            this.materials.set(hoverMatKey, hoverMaterial);
+        if (!hoverMaterial) {
+            hoverMaterial = this.createTiledBuildingMaterial(hoverMaterialKey, null, "bright");
+            this.materials.set(hoverMaterialKey, hoverMaterial);
         }
 
+        if (!activeMaterial) {
+            activeMaterial = this.createTiledBuildingMaterial(activeMaterialKey, color, "active");
+            this.materials.set(activeMaterialKey, activeMaterial);
+        }
+
+        this.applyWindowTiling(mesh, width, depth, height);
         mesh.material = material;
         mesh.metadata.visualCategory = statusKey;
         mesh.metadata.baseVisibility = statusKey === "blue" ? 0.35 : 1;
         mesh.metadata.baseMaterial = material;
         mesh.metadata.hoverMaterial = hoverMaterial ?? material;
         mesh.visibility = mesh.metadata.baseVisibility;
+
+        this.syncActiveOverlay(mesh, width, depth, height, fillRatio, activeMaterial);
     }
 
-    private createBuildingMaterial(
+    private createTiledBuildingMaterial(
         key: string,
-        color: Color3,
-        statusKey: string,
-        activeRows: number,
-        brightBlueBase: boolean
+        accentColor: Color3 | null,
+        mode: "dim" | "bright" | "active"
     ): PBRMaterial {
         const material = new PBRMaterial(key, this.scene);
-        material.albedoColor = new Color3(0.05, 0.05, 0.05);
-        material.metallic = 0.8;
-        material.roughness = 0.2;
-        material.environmentIntensity = 0.5;
+        material.albedoColor = mode === "active"
+            ? new Color3(
+                0.32 + ((accentColor?.r ?? 0) * 0.45),
+                0.32 + ((accentColor?.g ?? 0) * 0.45),
+                0.32 + ((accentColor?.b ?? 0) * 0.45)
+            )
+            : new Color3(0.08, 0.09, 0.12);
+        material.metallic = 0.18;
+        material.roughness = 0.72;
+        material.environmentIntensity = 0.35;
+        material.emissiveColor = mode === "active" ? (accentColor ?? Color3.White()) : Color3.White();
+        material.emissiveIntensity = mode === "active" ? 2.2 : (mode === "dim" ? 0.7 : 1.35);
 
-        const texSize = 512;
-        const tex = new DynamicTexture(`tex_${key}`, texSize, this.scene, false);
+        const tex = this.getOrCreateFacadeTexture(key, accentColor, mode);
+        material.emissiveTexture = tex;
+        material.albedoTexture = tex;
+        return material;
+    }
+
+    private getOrCreateFacadeTexture(key: string, accentColor: Color3 | null, mode: "dim" | "bright" | "active"): DynamicTexture {
+        const existing = this.facadeTextures.get(key);
+        if (existing) {
+            return existing;
+        }
+
+        const tex = new DynamicTexture(`tex_${key}`, { width: 128, height: 128 }, this.scene, false);
+        tex.wrapU = Texture.WRAP_ADDRESSMODE;
+        tex.wrapV = Texture.WRAP_ADDRESSMODE;
+
         const ctx = tex.getContext();
-        ctx.fillStyle = "#000000";
-        ctx.fillRect(0, 0, texSize, texSize);
+        ctx.fillStyle = mode === "dim" ? "#0f1621" : "#101720";
+        ctx.fillRect(0, 0, 128, 128);
 
-        const cols = 8;
-        const rows = 32;
-        const winW = texSize / cols;
-        const winH = texSize / rows;
-        const marginX = winW * 0.25;
-        const marginY = winH * 0.3;
-        const brightWhiteAlpha = statusKey === "blue" && !brightBlueBase ? 0.34 : 0.86;
-        const quietWhiteAlpha = statusKey === "blue" && !brightBlueBase ? 0.1 : 0.18;
-        const litInsetAlpha = statusKey === "blue" && !brightBlueBase ? 0.55 : 0.95;
+        const brightWhiteAlpha = mode === "dim" ? 0.28 : 0.86;
+        const quietWhiteAlpha = mode === "dim" ? 0.08 : 0.18;
+        const litInsetAlpha = mode === "active" ? 0.98 : 0.22;
 
-        for (let r = 0; r < rows; r++) {
-            // Texture rows map bottom-up on the building facade, so light the
-            // lowest rows first to make queue depth read from the ground upward.
-            const isActiveRow = r < activeRows;
-            for (let c = 0; c < cols; c++) {
-                if (Math.random() <= 0.06) continue;
+        ctx.fillStyle = `rgba(255,255,255,${brightWhiteAlpha})`;
+        ctx.fillRect(28, 22, 72, 84);
 
-                const x = c * winW + marginX;
-                const y = r * winH + marginY;
-                const width = winW - (marginX * 2);
-                const height = winH - (marginY * 2);
-
-                ctx.fillStyle = `rgba(255,255,255,${brightWhiteAlpha})`;
-                ctx.fillRect(x, y, width, height);
-
-                if (isActiveRow) {
-                    ctx.fillStyle = `rgba(255,255,255,${Math.min(1, brightWhiteAlpha + 0.08)})`;
-                    ctx.fillRect(x + (width * 0.08), y + (height * 0.08), width * 0.84, height * 0.84);
-
-                    ctx.fillStyle = `rgba(${Math.round(color.r * 255)},${Math.round(color.g * 255)},${Math.round(color.b * 255)},${litInsetAlpha})`;
-                    ctx.fillRect(x + (width * 0.18), y + (height * 0.18), width * 0.64, height * 0.64);
-                } else {
-                    ctx.fillStyle = `rgba(210,225,255,${quietWhiteAlpha})`;
-                    ctx.fillRect(x + (width * 0.24), y + (height * 0.24), width * 0.52, height * 0.52);
-                }
-            }
+        if (mode === "active" && accentColor) {
+            ctx.fillStyle = "rgba(255,255,255,0.42)";
+            ctx.fillRect(36, 30, 56, 68);
+            ctx.fillStyle = `rgba(${Math.round(accentColor.r * 255)},${Math.round(accentColor.g * 255)},${Math.round(accentColor.b * 255)},${litInsetAlpha})`;
+            ctx.fillRect(42, 36, 44, 56);
+        } else {
+            ctx.fillStyle = `rgba(210,225,255,${quietWhiteAlpha})`;
+            ctx.fillRect(40, 34, 48, 56);
         }
 
         tex.update();
-        material.emissiveTexture = tex;
-        material.emissiveColor = new Color3(1, 1, 1);
-        material.emissiveIntensity = (statusKey === "blue" && !brightBlueBase ? 1.15 : 1.75) + ((activeRows / rows) * 0.9);
-        return material;
+        this.facadeTextures.set(key, tex);
+        return tex;
+    }
+
+    private syncActiveOverlay(mesh: Mesh, width: number, depth: number, height: number, fillRatio: number, activeMaterial: PBRMaterial): void {
+        const activeHeight = Math.max(0, height * fillRatio);
+        let overlay = mesh.metadata?.activeOverlay as Mesh | undefined;
+
+        if (!overlay) {
+            overlay = MeshBuilder.CreateBox(`${mesh.name}_activeOverlay`, {
+                width: width + 0.06,
+                depth: depth + 0.06,
+                height: 1
+            }, this.scene);
+            overlay.parent = mesh;
+            overlay.isPickable = false;
+            overlay.metadata = { type: "queueOverlay" };
+            mesh.metadata.activeOverlay = overlay;
+        }
+
+        overlay.material = activeMaterial;
+        if (activeHeight <= 0.02) {
+            overlay.setEnabled(false);
+            return;
+        }
+
+        overlay.setEnabled(true);
+        overlay.scaling.set(1, activeHeight, 1);
+        overlay.position.set(0, -(height / 2) + (activeHeight / 2), 0);
+        this.applyWindowTiling(overlay, width + 0.06, depth + 0.06, activeHeight);
+    }
+
+    private applyWindowTiling(mesh: Mesh, width: number, depth: number, height: number): void {
+        const uFrontBack = Math.max(1, Math.round(width * this.WINDOW_TILE_DENSITY));
+        const uSides = Math.max(1, Math.round(depth * this.WINDOW_TILE_DENSITY));
+        const vTiles = Math.max(1, Math.round(height * this.WINDOW_TILE_DENSITY));
+
+        const faceUv: number[][] = [
+            [0, vTiles, uFrontBack, vTiles, uFrontBack, 0, 0, 0],
+            [0, vTiles, uFrontBack, vTiles, uFrontBack, 0, 0, 0],
+            [0, vTiles, uSides, vTiles, uSides, 0, 0, 0],
+            [0, vTiles, uSides, vTiles, uSides, 0, 0, 0],
+            [0, 0, 0, 0, 0, 0, 0, 0],
+            [0, 0, 0, 0, 0, 0, 0, 0]
+        ];
+
+        const uvs: number[] = [];
+        for (const face of faceUv) {
+            uvs.push(...face);
+        }
+        mesh.setVerticesData(VertexBuffer.UVKind, uvs, true);
     }
 
     private attachWarningFire(mesh: Mesh): void {
