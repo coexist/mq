@@ -8,6 +8,9 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
+.brv/
+.npm-cache/
+.playwright-cli/
 dist
 dist-ssr
 *.local
